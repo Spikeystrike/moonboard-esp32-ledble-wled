@@ -78,6 +78,12 @@ private:
         const std::string &germanTitle,
         const std::string &content,
         int statusCode);
+    void sendOtaHtml(
+        const std::string &englishTitle,
+        const std::string &germanTitle,
+        const char *content,
+        size_t contentLength,
+        int statusCode);
     void beginOtaSession();
     bool hasValidOtaSession(bool refresh = true, bool diagnose = false);
     void sendSignInSuccess(bool boardsesh);

@@ -175,7 +175,7 @@ automatic scrolling.
 
 All web pages use English by default. The flag button in the upper-right corner
 switches between English and German, and the choice is retained in the
-browser's local storage. The footer shows firmware version `1.6.1` and the
+browser's local storage. The footer shows firmware version `1.6.2` and the
 compile timestamp. The same information is available from `/api/config` and in
 the startup log, so the running version can be checked after an OTA restart.
 
@@ -209,7 +209,9 @@ in-memory browser session that expires after 30 minutes without activity and
 is discarded whenever the Olimex restarts. This session is shared by OTA and
 BoardSesh. The browser must accept cookies for the Olimex address; the sign-in
 flow reports a session error if the browser does not return the cookie after
-login. The authenticated page also allows
+login. The startup log includes the reset reason, which helps distinguish a
+lost session after a device restart from a browser cookie problem. The
+authenticated page also allows
 the OTA password to be changed. A firmware file can either be selected with
 the browser's file picker or dragged anywhere into the OTA page. The page
 accepts exactly one `.bin` file and displays its name before the upload starts.

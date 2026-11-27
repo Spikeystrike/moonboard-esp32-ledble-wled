@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <ETH.h>
+#include <esp_system.h>
 
 #include <algorithm>
 #include <cstring>
@@ -604,6 +605,21 @@ void setup()
         BOARD_NAME,
         FIRMWARE_VERSION,
         FIRMWARE_BUILD_TIMESTAMP);
+    const esp_reset_reason_t resetReason = esp_reset_reason();
+    const char *resetDescription = "other";
+    switch (resetReason)
+    {
+    case ESP_RST_POWERON: resetDescription = "power on"; break;
+    case ESP_RST_EXT: resetDescription = "external"; break;
+    case ESP_RST_SW: resetDescription = "software restart"; break;
+    case ESP_RST_PANIC: resetDescription = "panic"; break;
+    case ESP_RST_INT_WDT: resetDescription = "interrupt watchdog"; break;
+    case ESP_RST_TASK_WDT: resetDescription = "task watchdog"; break;
+    case ESP_RST_WDT: resetDescription = "watchdog"; break;
+    case ESP_RST_BROWNOUT: resetDescription = "brownout"; break;
+    default: break;
+    }
+    appLogPrintf("[SETUP] Reset reason: %s (%d)\n", resetDescription, static_cast<int>(resetReason));
 
     loadFirmwareDefaults();
     std::string settingsMessage;

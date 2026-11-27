@@ -172,15 +172,9 @@ std::string bilingualText(
         htmlEscape(english) + "</span>";
 }
 
-std::string otaDocument(
-    const std::string &englishTitle,
-    const std::string &germanTitle,
-    const std::string &content)
-{
-    return
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>" + htmlEscape(englishTitle) + "</title><style>"
+// Keep the shared admin page assets in flash. Assembling a complete page in
+// one std::string requires a large contiguous heap allocation on the ESP32.
+const char ADMIN_STYLE[] PROGMEM =
         ":root{font-family:system-ui,sans-serif;color:#17202a;background:#eef2f5}"
         "body{max-width:620px;margin:auto;padding:16px}"
         ".header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.header h1{margin:0}"
@@ -194,18 +188,10 @@ std::string otaDocument(
         ".drop-zone{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:92px;padding:16px;border:2px dashed #8fa3b8;border-radius:10px;background:#f8fafc;text-align:center;transition:border-color .15s,background .15s}"
         ".drop-zone.drag-over{border-color:#175cd3;background:#eaf2ff}.drop-zone.invalid{border-color:#b42318;background:#fef3f2;color:#b42318}"
         ".drop-zone strong{font-size:1.05rem}.drop-zone .hint{margin:0}"
-        ".hint{color:#536273;font-size:.9rem}a{color:#175cd3}footer{margin:22px 0 6px;text-align:center;color:#536273;font-size:.85rem}"
-        "</style></head><body data-title-en=\"" +
-        htmlEscape(englishTitle) + "\" data-title-de=\"" +
-        htmlEscape(germanTitle) + "\"><div class=\"header\"><h1>" +
-        (englishTitle == "BoardSesh" ? bilingualText("BoardSesh", "BoardSesh") : bilingualText("MoonBoard Firmware Update", "MoonBoard Firmware-Update")) +
-        "</h1><button id=\"languageToggle\" class=\"language\" type=\"button\" aria-label=\"Switch language\"></button></div>" +
-        content + "<footer>" +
-        bilingualText("Firmware", "Firmware") + " " +
-        htmlEscape(FIRMWARE_VERSION) + " · " +
-        bilingualText("built", "gebaut") + " " +
-        htmlEscape(FIRMWARE_BUILD_TIMESTAMP) +
-        "</footer><script>"
+        ".hint{color:#536273;font-size:.9rem}a{color:#175cd3}footer{margin:22px 0 6px;text-align:center;color:#536273;font-size:.85rem}";
+
+const char ADMIN_SCRIPT[] PROGMEM =
+        "<script>"
         "const LANGUAGE_KEY='moonboardLanguage';"
         "let language=localStorage.getItem(LANGUAGE_KEY)==='de'?'de':'en';"
         "let selectedFirmwareName='',firmwareFileError='';"
@@ -221,7 +207,6 @@ std::string otaDocument(
         "if(dropZone){let dragDepth=0;document.addEventListener('dragenter',e=>{e.preventDefault();dragDepth++;dropZone.classList.add('drag-over')});document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('dragleave',e=>{e.preventDefault();dragDepth=Math.max(0,dragDepth-1);if(!dragDepth)dropZone.classList.remove('drag-over')});document.addEventListener('drop',e=>{e.preventDefault();dragDepth=0;dropZone.classList.remove('drag-over');const files=e.dataTransfer&&e.dataTransfer.files;if(!files||files.length!==1){firmwareFileError='count';selectedFirmwareName='';firmwareInput.value='';renderFirmwareStatus();return}if(!files[0].name.toLowerCase().endsWith('.bin')){firmwareFileError='type';selectedFirmwareName='';firmwareInput.value='';renderFirmwareStatus();return}try{firmwareInput.files=files}catch(error){firmwareFileError='assign';selectedFirmwareName='';firmwareInput.value='';renderFirmwareStatus();return}validateFirmwareFile(firmwareInput.files[0])})}"
         "const upload=document.getElementById('upload');if(upload)upload.onsubmit=e=>{if(!validateFirmwareFile(firmwareInput&&firmwareInput.files[0])){e.preventDefault();return}const b=document.getElementById('uploadButton');b.disabled=true;b.textContent=tr('Upload in progress …','Upload läuft …')};"
         "applyLanguage();</script></body></html>";
-}
 
 std::string englishOtaAuthError(const std::string &german)
 {
@@ -475,7 +460,9 @@ void SettingsWebServer::handleBoardSeshPage()
         sendAdminSignIn(true);
         return;
     }
-    std::string content = R"HTML(
+    appLogPrintf("[BOARDSESH] Opening settings page; heap %u bytes, largest block %u bytes\n",
+        static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    static const char content[] PROGMEM = R"HTML(
 <p><a href="/"><span data-en="Back to settings" data-de="Zurück zu den Einstellungen">Back to settings</span></a> · <a href="/ota"><span data-en="Update firmware" data-de="Firmware aktualisieren">Update firmware</span></a></p>
 <section><h2><span data-en="Controller connection" data-de="Controller-Verbindung">Controller connection</span></h2>
 <p class="hint"><span data-en="Register an ESP32 controller in BoardSesh (choose Spraywall), then save its API key here. Use a trusted local network to enter the key." data-de="Registriere in BoardSesh einen ESP32-Controller (Spraywall auswählen) und speichere dessen API-Key hier. Verwende zur Eingabe des Schlüssels ein vertrauenswürdiges lokales Netzwerk.">Register an ESP32 controller in BoardSesh (choose Spraywall), then save its API key here. Use a trusted local network to enter the key.</span></p>
@@ -499,7 +486,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  $('languageToggle').addEventListener('click',()=>{if(cfg){showStatus(cfg);$('boardSelect').options[0].textContent=tr('Select a board','Board auswählen')}});refresh(true);setInterval(refresh,2000);
 });
 </script>)HTML";
-    sendOtaHtml("BoardSesh", "BoardSesh", content, 200);
+    sendOtaHtml("BoardSesh", "BoardSesh", content, sizeof(content) - 1, 200);
 }
 
 void SettingsWebServer::handleBoardSeshStatus()
@@ -1180,8 +1167,8 @@ void SettingsWebServer::sendAdminSignIn(bool boardsesh)
     if (server_.arg("signin") == "1")
     {
         sendOtaLoginPage(
-            "The browser session could not be established. Please allow cookies for this address and sign in again.",
-            "Die Browser-Sitzung konnte nicht aufgebaut werden. Bitte erlaube Cookies für diese Adresse und melde dich erneut an.",
+            "The session is unavailable. Sign in again. If this repeats, check the live log for a restart or cookie error.",
+            "Die Sitzung ist nicht verfügbar. Melde dich erneut an. Prüfe bei Wiederholung das Live-Log auf Neustarts oder Cookie-Fehler.",
             401, boardsesh);
         return;
     }
@@ -1275,17 +1262,47 @@ void SettingsWebServer::sendOtaHtml(
     const std::string &content,
     int statusCode)
 {
-    const std::string page = otaDocument(
-        englishTitle,
-        germanTitle,
-        content);
+    sendOtaHtml(englishTitle, germanTitle, content.c_str(), content.size(), statusCode);
+}
+
+void SettingsWebServer::sendOtaHtml(
+    const std::string &englishTitle,
+    const std::string &germanTitle,
+    const char *content,
+    size_t contentLength,
+    int statusCode)
+{
+    const std::string head =
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>" + htmlEscape(englishTitle) + "</title><style>";
+    const std::string header =
+        "</style></head><body data-title-en=\"" +
+        htmlEscape(englishTitle) + "\" data-title-de=\"" +
+        htmlEscape(germanTitle) + "\"><div class=\"header\"><h1>" +
+        (englishTitle == "BoardSesh" ? bilingualText("BoardSesh", "BoardSesh") : bilingualText("MoonBoard Firmware Update", "MoonBoard Firmware-Update")) +
+        "</h1><button id=\"languageToggle\" class=\"language\" type=\"button\" aria-label=\"Switch language\"></button></div>";
+    const std::string footer = "<footer>" +
+        bilingualText("Firmware", "Firmware") + " " +
+        htmlEscape(FIRMWARE_VERSION) + " · " +
+        bilingualText("built", "gebaut") + " " +
+        htmlEscape(FIRMWARE_BUILD_TIMESTAMP) + "</footer>";
     server_.sendHeader("Cache-Control", "no-store");
     server_.sendHeader("X-Content-Type-Options", "nosniff");
     server_.sendHeader(
         "Content-Security-Policy",
         "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
-    // Avoid making an additional full-sized Arduino String copy of the HTML.
-    server_.send_P(statusCode, "text/html; charset=utf-8", page.c_str(), page.size());
+    // Set the exact Content-Length and send fragments directly instead of
+    // allocating a second buffer containing the entire HTML response.
+    server_.setContentLength(head.size() + sizeof(ADMIN_STYLE) - 1 + header.size() +
+        contentLength + footer.size() + sizeof(ADMIN_SCRIPT) - 1);
+    server_.send(statusCode, "text/html; charset=utf-8", "");
+    server_.sendContent(head.c_str(), head.size());
+    server_.sendContent_P(ADMIN_STYLE, sizeof(ADMIN_STYLE) - 1);
+    server_.sendContent(header.c_str(), header.size());
+    server_.sendContent_P(content, contentLength);
+    server_.sendContent(footer.c_str(), footer.size());
+    server_.sendContent_P(ADMIN_SCRIPT, sizeof(ADMIN_SCRIPT) - 1);
 }
 
 void SettingsWebServer::beginOtaSession()
