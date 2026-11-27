@@ -6,6 +6,7 @@
 #include <string>
 
 #include "ble_identity.h"
+#include "boardsesh_client.h"
 #include "live_log.h"
 #include "ota_auth.h"
 #include "runtime_settings.h"
@@ -27,6 +28,7 @@ public:
         const char *boardName,
         uint8_t boardRows,
         const BleDeviceIdentity &bleIdentity,
+        BoardSeshClient *boardsesh,
         ApplySettingsHandler applySettings,
         TestLedHandler testLed,
         AllOffHandler allOff);
@@ -34,6 +36,9 @@ public:
 
 private:
     void handleConfig();
+    void handleBoardSeshPage();
+    void handleBoardSeshStatus();
+    void handleBoardSeshSave();
     void handleLogs();
     void handleSettingsUpdate();
     void handleConfigurationRestore();
@@ -91,6 +96,7 @@ private:
     const char *boardName_;
     uint8_t boardRows_;
     BleDeviceIdentity bleIdentity_;
+    BoardSeshClient *boardsesh_ = nullptr;
     ApplySettingsHandler applySettings_;
     TestLedHandler testLed_;
     AllOffHandler allOff_;

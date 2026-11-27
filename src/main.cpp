@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "app_log.h"
+#include "boardsesh_client.h"
 #include "config.h"
 #include "firmware_info.h"
 #include "led_mapping.h"
@@ -35,6 +36,7 @@ WledClient wledClient(
     WLED_RETRY_DELAY_MS);
 SettingsStore settingsStore;
 SettingsWebServer settingsWebServer;
+BoardSeshClient boardsesh;
 
 RgbColor leds[MAX_PHYSICAL_LED_COUNT];
 bool ledAboveHoldEnabled = false;
@@ -47,6 +49,8 @@ uint32_t calibrationLedStartedAtMs = 0;
 unsigned long lastEthernetStatusLog = 0;
 bool lastBleConnected = false;
 bool bleConnectionStateInitialized = false;
+bool networkRouteActive = false;
+uint32_t networkGeneration = 0, networkSequence = 0, displayedNetworkSequence = 0;
 
 namespace
 {
@@ -181,6 +185,7 @@ void applyRouteAlwaysOnLeds()
 void resetLights()
 {
     routeActive = false;
+    networkRouteActive = false;
     calibrationLedActive = false;
     clearLocalLeds();
     if (ethernetReady())
@@ -240,6 +245,7 @@ bool saveAndApplyRuntimeSettings(
         appLogLine("[WLED] Could not queue the new settings reset");
     routeActive = false;
     calibrationLedActive = false;
+    networkRouteActive = false;
     clearLocalLeds();
     appLogLine("[SETTINGS] Runtime settings saved to NVS");
     return true;
@@ -259,6 +265,7 @@ bool showCalibrationLed(uint16_t physicalLed, std::string &error)
     }
 
     routeActive = false;
+    networkRouteActive = false;
     clearLocalLeds();
     leds[physicalLed] = COLOR_WHITE;
     if (!wledClient.render(
@@ -297,10 +304,12 @@ void processConfiguration(const std::string &message)
     }
 }
 
-void processProblem(const std::string &message, bool additionalLight)
+void processProblem(const std::string &message, bool additionalLight,
+                    bool allowKicker = true, bool fromNetwork = false)
 {
-    appLogPrintf("[BLE] Problem: %s\n", message.c_str());
+    appLogPrintf("[%s] Problem: %s\n", fromNetwork ? "BOARDSESH" : "BLE", message.c_str());
     calibrationLedActive = false;
+    networkRouteActive = false;
     clearLocalLeds();
 
     std::vector<MoonboardHold> holds;
@@ -334,7 +343,7 @@ void processProblem(const std::string &message, bool additionalLight)
         coordinates += positionToCoordinates(hold.position, BOARD_ROWS);
     }
 
-    if (ledAboveHoldEnabled || additionalLight)
+    if ((!fromNetwork && ledAboveHoldEnabled) || additionalLight)
     {
         const RgbColor aboveColor = scaleColor(
             COLOR_WHITE,
@@ -354,8 +363,9 @@ void processProblem(const std::string &message, bool additionalLight)
 
     if (!validHolds.empty())
     {
-        applyRouteAlwaysOnLeds();
+        if (allowKicker) applyRouteAlwaysOnLeds();
         routeActive = true;
+        networkRouteActive = fromNetwork;
         routeStartedAtMs = static_cast<uint32_t>(millis());
     }
     else
@@ -382,6 +392,46 @@ void processProblem(const std::string &message, bool additionalLight)
         appLogLine("[WLED] Render deferred: Ethernet is not ready");
     }
     ledAboveHoldEnabled = false;
+}
+
+void maintainBoardSesh()
+{
+    uint32_t generation;
+    const bool enabled = boardsesh.enabled(generation);
+    if (generation != networkGeneration)
+    {
+        networkGeneration = generation;
+        networkSequence = 0;
+        displayedNetworkSequence = 0;
+        if (networkRouteActive) resetLights();
+    }
+    BoardSeshRoute route;
+    if (!boardsesh.takeRoute(route) || !enabled || route.generation != generation || route.seq < networkSequence) return;
+    const bool sameRoute = route.seq == networkSequence;
+    networkSequence = route.seq;
+    // A physical BLE client owns the lights while it is connected. Consume
+    // updates in this period so a delayed rules reply cannot take over later.
+    if (bleSerial.connected()) return;
+    if (route.clear)
+    {
+        if (networkRouteActive) resetLights();
+        return;
+    }
+    if (sameRoute)
+    {
+        // The second event supplies the rules for the route already lit.
+        // A manual off, calibration or timeout must not revive this route.
+        if (!networkRouteActive || !routeActive || !route.rulesKnown || displayedNetworkSequence != route.seq) return;
+        for (size_t i = 0; i < runtimeSettings.kickerLedCount; ++i)
+            if (runtimeSettings.kickerLedIds[i] < runtimeSettings.physicalLedCount && routeAlwaysOnLedConfigurationValid)
+                leds[runtimeSettings.kickerLedIds[i]] = RgbColor();
+        if (route.allowKicker) applyRouteAlwaysOnLeds();
+        if (ethernetReady())
+            wledClient.render(leds, runtimeSettings.physicalLedCount, runtimeSettings.boulderBrightnessPercent);
+        return;
+    }
+    processProblem(route.problem, route.adjacent, route.rulesKnown && route.allowKicker, true);
+    if (networkRouteActive) displayedNetworkSequence = route.seq;
 }
 
 void maintainBle()
@@ -595,12 +645,14 @@ void setup()
             bleSerial.identity().serial.c_str());
 
     lastEthernetReady = initializeEthernet();
+    boardsesh.begin(BOARD_ROWS);
     settingsWebServer.begin(
         &runtimeSettings,
         &appLogBuffer(),
         BOARD_NAME,
         BOARD_ROWS,
         bleSerial.identity(),
+        &boardsesh,
         saveAndApplyRuntimeSettings,
         showCalibrationLed,
         resetLights);
@@ -631,6 +683,7 @@ void loop()
     maintainEthernet();
 
     maintainBle();
+    maintainBoardSesh();
 
     delay(1);
 }

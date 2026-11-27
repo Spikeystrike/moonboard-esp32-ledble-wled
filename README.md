@@ -32,6 +32,8 @@ that every unrelated LED remains dark.
 - The app's `~Z*` command for clearing every configured physical LED.
 - An optional list of non-MoonBoard LEDs that stays illuminated while a valid
   route is displayed.
+- Optional BoardSesh network lighting using the official wall-device feed,
+  including automatic kicker suppression for routes with restricted foot rules.
 - An optional route timeout that switches route, above-hold, and kicker LEDs
   off together. A value of `0` keeps routes on indefinitely.
 - DHCP over the Olimex Ethernet port. If Ethernet is temporarily unavailable,
@@ -89,6 +91,52 @@ board. BoardSesh's database board UUID and the phone's peripheral ID are separat
 identifiers and are not transmitted as this serial. Existing LED settings and the
 OTA password remain compatible with this update.
 
+### BoardSesh network lighting (optional, since 1.6.0)
+
+BoardSesh can also light the board without a Bluetooth connection to the Olimex.
+The bridge uses the documented [wall-device API](https://github.com/boardsesh/boardsesh/blob/main/docs/boards/wall-devices.md)
+over a TLS-verified WebSocket. It receives the route directly from BoardSesh and
+uses the same WLED mapping and colors as the Bluetooth mode.
+
+1. Sign into [BoardSesh](https://www.boardsesh.com) as the board owner. Under
+   **Settings → ESP32 Controllers → Add Controller**, register a controller of
+   type **Spraywall**. This registration type does not affect the wall-device
+   feed; copy the controller API key shown after registration.
+2. On the Olimex setup page, open **BoardSesh**. Sign in with the
+   existing OTA password (set one first if necessary). Enter the controller API
+   key and choose **Save key and load boards**.
+3. Select your MoonBoard from the discovered boards, enable network control,
+   optionally enable the additional light above holds, and save. The status
+   should become **Listening for BoardSesh routes**. Only owned MoonBoards
+   matching the firmware layout are listed.
+4. In BoardSesh, edit that board's **Lights** settings. Leave **Board has LED
+   lights** enabled and enable **Lit by a wall device**. You and your visitors
+   can then choose **Take the wall** to light climbs without connecting over BLE.
+
+When network control is enabled:
+
+- LEDs for the selected holds light as soon as a route is received. If kicker
+  lighting is enabled in the Olimex settings, the kicker lights only after
+  the corresponding route details confirm it is permitted. No-kickboard and
+  campus/footless routes suppress them; footless-with-kickboard routes allow
+  them. A normal MoonBoard route without a rule token allows the kicker. If
+  the rule lookup fails or the route is inaccessible, the kicker remains dark.
+- The original MoonBoard app continues to work over BLE and has priority while
+  connected. BLE-only routes retain the existing kicker setting because the
+  legacy protocol does not provide the foot-rule metadata.
+- Explicit clear events, the local off button, and the configured route timeout
+  switch all LEDs off. Disconnecting a BoardSesh phone alone does not clear the
+  last climb. After reconnecting, the bridge can recover recent selections made
+  within the last minute during the current network-mode run; it does not
+  relight older history after a restart or configuration change.
+
+The Olimex needs internet access and network time for TLS certificate
+verification. The embedded certificate file contains public trust roots. The
+controller key is stored separately in NVS, never returned by the settings API,
+and excluded from configuration backups. It can be replaced or removed from
+the password-protected BoardSesh page. Connection and rule status are shown in
+the live log.
+
 ### Web setup and persistent settings
 
 After flashing, connect Ethernet/PoE and read the DHCP address from the serial
@@ -127,7 +175,7 @@ automatic scrolling.
 
 All web pages use English by default. The flag button in the upper-right corner
 switches between English and German, and the choice is retained in the
-browser's local storage. The footer shows firmware version `1.5.0` and the
+browser's local storage. The footer shows firmware version `1.6.0` and the
 compile timestamp. The same information is available from `/api/config` and in
 the startup log, so the running version can be checked after an OTA restart.
 
@@ -139,7 +187,8 @@ route timeout, kicker settings, and the complete logical-to-physical mapping.
 Restoring a file checks its format and board layout, parses every list, and
 validates the complete candidate before one atomic NVS save replaces the
 current configuration. A malformed or incompatible backup leaves the active
-settings unchanged. The OTA password is deliberately excluded from backups.
+settings unchanged. The OTA password and BoardSesh controller settings are
+deliberately excluded from backups.
 
 The firmware retains only the most recent 80 messages in a fixed-size RAM ring
 buffer. Logs are deliberately not written to flash and are lost when the

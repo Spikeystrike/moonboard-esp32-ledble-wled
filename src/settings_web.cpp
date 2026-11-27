@@ -34,7 +34,7 @@ textarea{min-height:105px;font-family:monospace;font-weight:400}.hint{color:#536
 .language{font-size:1.45rem;line-height:1;background:#fff;color:#17202a;border:1px solid #b8c2cc;padding:7px 9px;box-shadow:0 1px 4px #0001}footer{margin:22px 0 6px;text-align:center;color:#536273;font-size:.85rem}
 </style></head><body><div class="header"><div><h1>MoonBoard Bridge</h1><div id="summary"></div></div><button id="languageToggle" class="language" type="button" aria-label="Switch language"></button></div>
 <p class="hint"><span data-en="Bluetooth name" data-de="Bluetooth-Name">Bluetooth name</span>: <span id="bleName">—</span><br><span data-en="Device ID" data-de="Gerätekennung">Device ID</span>: <span id="deviceSerial">—</span></p>
-<p><a href="/logs"><span data-en="Open live log" data-de="Live-Log öffnen">Open live log</span></a> · <a href="/ota"><span data-en="Update firmware" data-de="Firmware aktualisieren">Update firmware</span></a></p>
+<p><a href="/logs"><span data-en="Open live log" data-de="Live-Log öffnen">Open live log</span></a> · <a href="/ota"><span data-en="Update firmware" data-de="Firmware aktualisieren">Update firmware</span></a> · <a href="/boardsesh">BoardSesh</a></p>
 <section><h2><span data-en="Settings" data-de="Einstellungen">Settings</span></h2><form id="settings"><div class="grid">
 <label><span data-en="WLED address" data-de="WLED-Adresse">WLED address</span><input id="host" required maxlength="63"></label>
 <label><span data-en="Total physical LEDs" data-de="Gesamte physische LEDs">Total physical LEDs</span><input id="physical" type="number" min="1" max="2048" required></label>
@@ -187,7 +187,7 @@ std::string otaDocument(
         ".header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.header h1{margin:0}"
         "section{background:#fff;border-radius:12px;padding:20px;margin:16px 0;box-shadow:0 2px 10px #0001}"
         "label{display:flex;flex-direction:column;gap:5px;font-weight:600;margin:12px 0}"
-        "input,button{box-sizing:border-box;width:100%;font:inherit;padding:10px;border:1px solid #b8c2cc;border-radius:7px}"
+        "input,button,select{box-sizing:border-box;width:100%;font:inherit;padding:10px;border:1px solid #b8c2cc;border-radius:7px}input[type=checkbox]{width:auto}"
         "button{background:#175cd3;color:#fff;border:0;cursor:pointer;margin-top:8px}"
         "button.language{width:auto;font-size:1.45rem;line-height:1;background:#fff;color:#17202a;border:1px solid #b8c2cc;padding:7px 9px;margin:0;box-shadow:0 1px 4px #0001}"
         "button.secondary{background:#536273}.message{padding:10px;border-radius:7px;background:#fff3cd;color:#664d03}"
@@ -199,7 +199,7 @@ std::string otaDocument(
         "</style></head><body data-title-en=\"" +
         htmlEscape(englishTitle) + "\" data-title-de=\"" +
         htmlEscape(germanTitle) + "\"><div class=\"header\"><h1>" +
-        bilingualText("MoonBoard Firmware Update", "MoonBoard Firmware-Update") +
+        (englishTitle == "BoardSesh" ? bilingualText("BoardSesh", "BoardSesh") : bilingualText("MoonBoard Firmware Update", "MoonBoard Firmware-Update")) +
         "</h1><button id=\"languageToggle\" class=\"language\" type=\"button\" aria-label=\"Switch language\"></button></div>" +
         content + "<footer>" +
         bilingualText("Firmware", "Firmware") + " " +
@@ -356,6 +356,7 @@ void SettingsWebServer::begin(
     const char *boardName,
     uint8_t boardRows,
     const BleDeviceIdentity &bleIdentity,
+    BoardSeshClient *boardsesh,
     ApplySettingsHandler applySettings,
     TestLedHandler testLed,
     AllOffHandler allOff)
@@ -365,6 +366,7 @@ void SettingsWebServer::begin(
     boardName_ = boardName;
     boardRows_ = boardRows;
     bleIdentity_ = bleIdentity;
+    boardsesh_ = boardsesh;
     applySettings_ = applySettings;
     testLed_ = testLed;
     allOff_ = allOff;
@@ -389,6 +391,9 @@ void SettingsWebServer::begin(
         server_.send_P(200, "text/html; charset=utf-8", LOG_PAGE);
     });
     server_.on("/api/config", HTTP_GET, [this]() { handleConfig(); });
+    server_.on("/boardsesh", HTTP_GET, [this]() { handleBoardSeshPage(); });
+    server_.on("/api/boardsesh", HTTP_GET, [this]() { handleBoardSeshStatus(); });
+    server_.on("/api/boardsesh", HTTP_POST, [this]() { handleBoardSeshSave(); });
     server_.on("/api/logs", HTTP_GET, [this]() { handleLogs(); });
     server_.on("/api/settings", HTTP_POST, [this]() { handleSettingsUpdate(); });
     server_.on("/api/restore", HTTP_POST, [this]() {
@@ -488,6 +493,86 @@ void SettingsWebServer::handleConfig()
     json += "]}";
     server_.sendHeader("Cache-Control", "no-store");
     server_.send(200, "application/json", json.c_str());
+}
+
+void SettingsWebServer::handleBoardSeshPage()
+{
+    if (!hasValidOtaSession())
+    {
+        server_.sendHeader("Location", "/ota");
+        server_.send(303, "text/plain", "");
+        return;
+    }
+    std::string content = R"HTML(
+<p><a href="/"><span data-en="Back to settings" data-de="Zurück zu den Einstellungen">Back to settings</span></a></p>
+<section><h2><span data-en="Controller connection" data-de="Controller-Verbindung">Controller connection</span></h2>
+<p class="hint"><span data-en="Register an ESP32 controller in BoardSesh (choose Spraywall), then save its API key here. Use a trusted local network to enter the key." data-de="Registriere in BoardSesh einen ESP32-Controller (Spraywall auswählen) und speichere dessen API-Key hier. Verwende zur Eingabe des Schlüssels ein vertrauenswürdiges lokales Netzwerk.">Register an ESP32 controller in BoardSesh (choose Spraywall), then save its API key here. Use a trusted local network to enter the key.</span></p>
+<p id="keyState" class="hint"></p><form id="keyForm"><label><span data-en="Controller API key" data-de="Controller-API-Key">Controller API key</span><input id="key" type="password" maxlength="256" autocomplete="new-password" required></label><button type="submit"><span data-en="Save key and load boards" data-de="Key speichern und Boards laden">Save key and load boards</span></button></form>
+<button id="forgetKey" class="secondary" type="button"><span data-en="Remove saved key" data-de="Gespeicherten Key löschen">Remove saved key</span></button></section>
+<section><h2><span data-en="Network lighting" data-de="Netzwerkbeleuchtung">Network lighting</span></h2><form id="modeForm"><label><span data-en="Your MoonBoard" data-de="Dein MoonBoard">Your MoonBoard</span><select id="boardSelect"><option value="0">—</option></select></label>
+<label style="display:flex;flex-direction:row;align-items:center"><input id="networkEnabled" type="checkbox"><span data-en="Enable BoardSesh network control" data-de="BoardSesh-Netzwerksteuerung aktivieren">Enable BoardSesh network control</span></label>
+<label style="display:flex;flex-direction:row;align-items:center"><input id="networkAdjacent" type="checkbox"><span data-en="Additional light above holds" data-de="Zusatzlicht oberhalb der Griffe">Additional light above holds</span></label>
+<button type="submit"><span data-en="Save and apply" data-de="Speichern und anwenden">Save and apply</span></button></form>
+<p class="hint"><span data-en="With network control enabled, turn on Lit by a wall device under Edit board → Lights in BoardSesh. Bluetooth takes priority while a phone is connected. Kickers are illuminated only after the route rules confirm they are permitted." data-de="Aktiviere bei eingeschalteter Netzwerksteuerung in BoardSesh unter Board bearbeiten → Beleuchtung die Option Lit by a wall device. Bluetooth hat Vorrang, solange ein Handy verbunden ist. Kicker leuchten erst, sobald die Routenregeln sie erlauben.">With network control enabled, turn on Lit by a wall device under Edit board → Lights in BoardSesh. Bluetooth takes priority while a phone is connected. Kickers are illuminated only after the route rules confirm they are permitted.</span></p>
+<p><span data-en="Connection status" data-de="Verbindungsstatus">Connection status</span>: <strong id="bsStatus">—</strong></p><p id="bsResult" aria-live="polite"></p></section>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+ const $=id=>document.getElementById(id); let cfg, busy=false, editing=false, signature='';
+ const deStatus={'Disabled':'Deaktiviert','Unavailable':'Nicht verfügbar','Connecting':'Verbindung wird aufgebaut','Waiting for Ethernet':'Warte auf Ethernet','Waiting for network time (TLS)':'Warte auf Netzwerkzeit (TLS)','Connecting to BoardSesh':'Verbindung mit BoardSesh wird aufgebaut','Board list ready; select your MoonBoard':'Board-Liste geladen. Wähle dein MoonBoard.','Listening for BoardSesh routes':'Warte auf BoardSesh-Routen','Disconnected; retrying':'Verbindung getrennt. Neuer Versuch.','Board list unavailable; check controller API key':'Board-Liste nicht verfügbar. Prüfe den Controller-API-Key.','Board feed unavailable; check board access':'Board-Feed nicht verfügbar. Prüfe den Board-Zugriff.','Selected board missing or incompatible with firmware layout':'Board fehlt oder passt nicht zum Firmware-Layout','BoardSesh connection or board list timed out':'Zeitüberschreitung bei Verbindung oder Board-Liste','Could not allocate WebSocket':'Nicht genügend Speicher für WebSocket','Could not start WebSocket':'WebSocket konnte nicht gestartet werden','Invalid WebSocket message; retrying':'Ungültige WebSocket-Nachricht. Neuer Versuch.','WebSocket receive limit reached; retrying':'WebSocket-Empfangslimit erreicht. Neuer Versuch.'};
+ function showStatus(s){$('bsStatus').textContent=tr(s.status,deStatus[s.status]||s.status);$('keyState').textContent=s.keyConfigured?tr('Key saved.','Key gespeichert.'):tr('No key saved.','Kein Key gespeichert.');$('forgetKey').disabled=!s.keyConfigured}
+ async function refresh(force=false){if(busy&&!force)return;try{const r=await fetch('/api/boardsesh',{cache:'no-store'});if(r.status===401){location.href='/ota';return}if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json();cfg=s;showStatus(s);const next=JSON.stringify(s.boards),select=$('boardSelect');if(next!==signature||force){const choice=editing&&!force?select.value:String(s.boardId||0);select.replaceChildren(new Option(tr('Select a board','Board auswählen'),'0'));for(const b of s.boards)select.add(new Option(b.name,b.id));if(choice!=='0'&&![...select.options].some(o=>o.value===choice))select.add(new Option(tr('Saved board (waiting for list)','Gespeichertes Board (warte auf Liste)'),choice));select.value=choice;signature=next}if(!editing||force){select.value=String(s.boardId||0);$('networkEnabled').checked=s.enabled;$('networkAdjacent').checked=s.adjacent}}catch(e){$('bsStatus').textContent=e.message}}
+ async function save(data){if(busy)return;busy=true;$('bsResult').textContent=tr('Saving…','Speichern…');try{const r=await fetch('/api/boardsesh',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});if(r.status===401){location.href='/ota';return}const result=await r.json();if(!r.ok||!result.ok)throw Error(result.message);$('key').value='';editing=false;await refresh(true);$('bsResult').textContent=tr('Saved.','Gespeichert.')}catch(e){$('bsResult').textContent=e.message}finally{busy=false}}
+ $('keyForm').onsubmit=e=>{e.preventDefault();save({action:'key',key:$('key').value.trim()})};$('forgetKey').onclick=()=>{if(confirm(tr('Remove the key and disable BoardSesh control?','Key löschen und BoardSesh-Steuerung deaktivieren?')))save({action:'clear'})};
+ $('modeForm').oninput=()=>editing=true;$('modeForm').onsubmit=e=>{e.preventDefault();save({action:'mode',boardId:$('boardSelect').value,enabled:$('networkEnabled').checked?'1':'0',adjacent:$('networkAdjacent').checked?'1':'0'})};
+ $('languageToggle').addEventListener('click',()=>{if(cfg){showStatus(cfg);$('boardSelect').options[0].textContent=tr('Select a board','Board auswählen')}});refresh(true);setInterval(refresh,2000);
+});
+</script>)HTML";
+    sendOtaHtml("BoardSesh", "BoardSesh", content, 200);
+}
+
+void SettingsWebServer::handleBoardSeshStatus()
+{
+    server_.sendHeader("Cache-Control", "no-store");
+    if (!hasValidOtaSession())
+    {
+        server_.send(401, "application/json", "{\"ok\":false,\"message\":\"Sign in first\"}");
+        return;
+    }
+    if (!boardsesh_) { sendResult(false, "BoardSesh unavailable"); return; }
+    const std::string json = boardsesh_->statusJson();
+    server_.send(200, "application/json", json.c_str());
+}
+
+void SettingsWebServer::handleBoardSeshSave()
+{
+    server_.sendHeader("Cache-Control", "no-store");
+    if (!hasValidOtaSession())
+    {
+        server_.send(401, "application/json", "{\"ok\":false,\"message\":\"Sign in first\"}");
+        return;
+    }
+    if (!boardsesh_) { sendResult(false, "BoardSesh unavailable"); return; }
+    std::string error;
+    const String action = server_.arg("action");
+    bool ok = false;
+    if (action == "key")
+    {
+        const String key = server_.arg("key");
+        if (key.length() == 0 || key.length() > 256) { sendResult(false, "Invalid API key length"); return; }
+        ok = boardsesh_->save(false, false, key.c_str(), false, 0, error);
+    }
+    else if (action == "clear") ok = boardsesh_->save(false, false, "", true, 0, error);
+    else if (action == "mode")
+    {
+        uint32_t id = 0;
+        if (!parseUnsignedArg("boardId", INT32_MAX, id, error)) { sendResult(false, error); return; }
+        if ((server_.arg("enabled") != "0" && server_.arg("enabled") != "1") ||
+            (server_.arg("adjacent") != "0" && server_.arg("adjacent") != "1"))
+        { sendResult(false, "Invalid BoardSesh options"); return; }
+        ok = boardsesh_->save(server_.arg("enabled") == "1", server_.arg("adjacent") == "1", "", false, id, error);
+    }
+    else { sendResult(false, "Unknown BoardSesh action"); return; }
+    sendResult(ok, ok ? "BoardSesh settings saved" : error);
 }
 
 void SettingsWebServer::handleLogs()
@@ -1112,7 +1197,7 @@ void SettingsWebServer::sendOtaUploadPage(
     const std::string &germanMessage,
     int statusCode)
 {
-    std::string content = "<section><h2>" +
+    std::string content = "<p><a href=\"/boardsesh\">BoardSesh</a></p><section><h2>" +
         bilingualText("Upload firmware", "Firmware hochladen") + "</h2>";
     if (!englishMessage.empty() || !germanMessage.empty())
     {

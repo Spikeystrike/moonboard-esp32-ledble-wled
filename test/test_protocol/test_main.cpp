@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "ble_identity.h"
+#include "boardsesh_protocol.h"
 #include "config.h"
 #include "led_mapping.h"
 #include "live_log.h"
@@ -68,6 +69,48 @@ void test_ble_identity_changes_when_any_factory_mac_byte_changes()
     }
     const BleDeviceIdentity renamed = makeBleDeviceIdentity("Other", mac);
     TEST_ASSERT_EQUAL_STRING(original.serial.c_str(), renamed.serial.c_str());
+}
+
+void test_boardsesh_frames_map_row_major_ids_to_moonboard_snake()
+{
+    std::string problem;
+    TEST_ASSERT_EQUAL_UINT8(12, boardseshRowsForLayout(6));
+    TEST_ASSERT_EQUAL_UINT8(12, boardseshRowsForLayout(7));
+    for (int layout = 1; layout <= 5; ++layout)
+        TEST_ASSERT_EQUAL_UINT8(18, boardseshRowsForLayout(layout));
+    TEST_ASSERT_EQUAL_UINT8(0, boardseshRowsForLayout(99));
+
+    TEST_ASSERT_TRUE(boardseshFramesToProblem("p132r44p2r43p1r42p12r43p123r43", 12, problem));
+    TEST_ASSERT_EQUAL_STRING("S0,P1,P12,P23,E131", problem.c_str());
+    TEST_ASSERT_TRUE(boardseshFramesToProblem("p198r44p2r43p1r42", 18, problem));
+    TEST_ASSERT_EQUAL_STRING("S0,P35,E197", problem.c_str());
+}
+
+void test_boardsesh_frames_reject_unknown_roles_and_invalid_holds()
+{
+    std::string problem;
+    TEST_ASSERT_FALSE(boardseshFramesToProblem("p133r43", 12, problem));
+    TEST_ASSERT_FALSE(boardseshFramesToProblem("p199r42", 18, problem));
+    TEST_ASSERT_FALSE(boardseshFramesToProblem("p0r43", 12, problem));
+    TEST_ASSERT_FALSE(boardseshFramesToProblem("p1r45", 12, problem));
+    TEST_ASSERT_FALSE(boardseshFramesToProblem("p1r43p1r42", 12, problem));
+    TEST_ASSERT_FALSE(boardseshFramesToProblem("p1r42,p2r44", 12, problem));
+    TEST_ASSERT_FALSE(boardseshFramesToProblem("p1r", 12, problem));
+    TEST_ASSERT_FALSE(boardseshFramesToProblem("", 12, problem));
+    TEST_ASSERT_TRUE(boardseshFramesToProblem("p1r42p1r42", 12, problem));
+    TEST_ASSERT_EQUAL_STRING("S0", problem.c_str());
+}
+
+void test_boardsesh_kicker_follows_moonboard_foot_rules()
+{
+    TEST_ASSERT_TRUE(boardseshAllowsKicker({}));
+    TEST_ASSERT_TRUE(boardseshAllowsKicker({"no_match"}));
+    TEST_ASSERT_TRUE(boardseshAllowsKicker({"method_footless_kickboard"}));
+    TEST_ASSERT_FALSE(boardseshAllowsKicker({"no_kickboard"}));
+    TEST_ASSERT_FALSE(boardseshAllowsKicker({"method_no_kickboard"}));
+    TEST_ASSERT_FALSE(boardseshAllowsKicker({"campus"}));
+    TEST_ASSERT_FALSE(boardseshAllowsKicker({"method_footless"}));
+    TEST_ASSERT_FALSE(boardseshAllowsKicker({"method_footless_kickboard", "no_kickboard"}));
 }
 
 void test_parser_emits_configuration_and_problem()
@@ -528,6 +571,9 @@ int main(int argc, char **argv)
     UNITY_BEGIN();
     RUN_TEST(test_ble_identity_preserves_all_mac_bytes_and_leading_zeros);
     RUN_TEST(test_ble_identity_changes_when_any_factory_mac_byte_changes);
+    RUN_TEST(test_boardsesh_frames_map_row_major_ids_to_moonboard_snake);
+    RUN_TEST(test_boardsesh_frames_reject_unknown_roles_and_invalid_holds);
+    RUN_TEST(test_boardsesh_kicker_follows_moonboard_foot_rules);
     RUN_TEST(test_parser_emits_configuration_and_problem);
     RUN_TEST(test_parser_accepts_compact_additional_led_prefix);
     RUN_TEST(test_parser_keeps_compact_prefix_across_ble_fragments);
