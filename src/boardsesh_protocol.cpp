@@ -9,6 +9,18 @@ uint8_t boardseshRowsForLayout(int layoutId)
     return 0;
 }
 
+bool boardseshBootNetworkMode(bool hasSavedMode, bool savedNetworkMode, bool keyValid)
+{
+    return hasSavedMode ? savedNetworkMode : keyValid;
+}
+
+bool boardseshTlsMemoryReady(uint32_t freeHeap, uint32_t largestBlock)
+{
+    // Reserve space for the two 16 KiB record buffers, socket task and
+    // certificate/handshake state before attempting a TLS connection.
+    return freeHeap >= 60U * 1024U && largestBlock >= 17U * 1024U;
+}
+
 namespace
 {
 bool readNumber(const std::string &input, size_t &offset, unsigned &value)

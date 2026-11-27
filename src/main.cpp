@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <ETH.h>
 #include <esp_system.h>
+#include <esp_bt.h>
 
 #include <algorithm>
 #include <cstring>
@@ -410,8 +411,8 @@ void maintainBoardSesh()
     if (!boardsesh.takeRoute(route) || !enabled || route.generation != generation || route.seq < networkSequence) return;
     const bool sameRoute = route.seq == networkSequence;
     networkSequence = route.seq;
-    // A physical BLE client owns the lights while it is connected. Consume
-    // updates in this period so a delayed rules reply cannot take over later.
+    // Keep the source-ownership guard even though the current hardware runs
+    // Bluetooth and network control in separate boot modes.
     if (bleSerial.connected()) return;
     if (route.clear)
     {
@@ -621,6 +622,19 @@ void setup()
     }
     appLogPrintf("[SETUP] Reset reason: %s (%d)\n", resetDescription, static_cast<int>(resetReason));
 
+    boardsesh.begin(BOARD_ROWS);
+    const bool useNetwork = boardsesh.networkModeActive();
+    if (useNetwork)
+    {
+        appLogEnableNetworkDiagnostics();
+        // TLS needs more contiguous heap than remains with Bluedroid active.
+        // Release BT memory before any Bluetooth initialization on this boot.
+        const esp_err_t released = esp_bt_mem_release(ESP_BT_MODE_BTDM);
+        appLogPrintf("[BOARDSESH] Network mode: Bluetooth off; release result %d; heap %u bytes\n",
+            static_cast<int>(released), static_cast<unsigned>(ESP.getFreeHeap()));
+        if (!bleSerial.prepareIdentity(BLE_NAME)) appLogLine("[SETUP] Device identity unavailable");
+    }
+
     loadFirmwareDefaults();
     std::string settingsMessage;
     if (settingsStore.load(runtimeSettings, settingsMessage))
@@ -652,7 +666,9 @@ void setup()
             "or invalid WLED IDs");
     }
 
-    if (!bleSerial.begin(BLE_NAME))
+    if (useNetwork)
+        appLogLine("[BLE] Disabled in BoardSesh network mode");
+    else if (!bleSerial.begin(BLE_NAME))
         appLogLine("[BLE] Initialization failed");
     else
         appLogPrintf(
@@ -661,7 +677,6 @@ void setup()
             bleSerial.identity().serial.c_str());
 
     lastEthernetReady = initializeEthernet();
-    boardsesh.begin(BOARD_ROWS);
     settingsWebServer.begin(
         &runtimeSettings,
         &appLogBuffer(),
@@ -688,7 +703,8 @@ void setup()
     }
     checkWledAtBoot();
     clearLocalLeds();
-    appLogLine("[SETUP] Waiting for the MoonBoard app");
+    boardsesh.start();
+    appLogLine(useNetwork ? "[SETUP] Waiting for BoardSesh routes" : "[SETUP] Waiting for the MoonBoard app");
 }
 
 void loop()

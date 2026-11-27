@@ -147,10 +147,18 @@ bool BoardSeshClient::begin(uint8_t rows)
             config_.boardId = integer(saved.get(), "boardId");
             config_.enabled = cJSON_IsTrue(field(saved.get(), "enabled"));
             config_.adjacent = cJSON_IsTrue(field(saved.get(), "adjacent"));
+            // Existing installations with a saved key migrate to network mode.
+            const cJSON *mode = field(saved.get(), "networkMode");
+            config_.networkMode = boardseshBootNetworkMode(cJSON_IsBool(mode), cJSON_IsTrue(mode), validKey(config_.key));
         }
         prefs.end();
     }
-    if (!validKey(config_.key)) config_ = Config{};
+    if (!validKey(config_.key))
+    {
+        const bool mode = config_.networkMode;
+        config_ = Config{};
+        config_.networkMode = mode;
+    }
     if (config_.boardId <= 0 || config_.uuid.empty()) config_.enabled = false;
     mutex_ = xSemaphoreCreateMutex();
     events_ = xQueueCreate(6, sizeof(SocketEvent *));
@@ -163,10 +171,16 @@ bool BoardSeshClient::begin(uint8_t rows)
         appLogLine("[BOARDSESH] Could not start network worker");
         return false;
     }
-    // Keep the worker stack free until a controller key actually needs it.
-    // This leaves more heap for the ordinary BLE/WLED and web/OTA paths.
+    networkModeActive_ = config_.networkMode;
+    status_ = !networkModeActive_ ? "Bluetooth mode" : config_.key.empty() ? "No key configured" : "Connecting";
+    return true;
+}
+
+bool BoardSeshClient::start()
+{
+    if (!mutex_) return false;
     Lock lock(mutex_);
-    if (!config_.key.empty() && !startWorkerLocked())
+    if (networkModeActive_ && config_.networkMode && !config_.key.empty() && !startWorkerLocked())
     {
         status_ = "Could not start network worker";
         appLogLine("[BOARDSESH] Could not start network worker");
@@ -189,14 +203,23 @@ bool BoardSeshClient::save(bool enabled, bool adjacent, const std::string &newKe
     if (!mutex_) { error = "BoardSesh worker unavailable"; return false; }
     Lock lock(mutex_);
     Config candidate = config_;
-    if (clearKey || (!newKey.empty() && newKey != config_.key))
+    if (clearKey || !newKey.empty())
     {
         if (!clearKey && !validKey(newKey)) { error = "Invalid controller API key"; return false; }
-        candidate = Config{};
-        if (!clearKey) candidate.key = newKey;
+        if (clearKey || newKey != candidate.key)
+        {
+            candidate = Config{};
+            candidate.networkMode = config_.networkMode;
+        }
+        if (!clearKey)
+        {
+            candidate.key = newKey;
+            candidate.networkMode = true;
+        }
     }
     else
     {
+        if (!networkModeActive_ || !candidate.networkMode) { error = "Switch to BoardSesh network mode first"; return false; }
         candidate.adjacent = adjacent;
         candidate.enabled = enabled;
         if (boardId != candidate.boardId)
@@ -212,7 +235,28 @@ bool BoardSeshClient::save(bool enabled, bool adjacent, const std::string &newKe
             return false;
         }
     }
-    if (!candidate.key.empty() && !startWorkerLocked())
+    return storeConfigLocked(std::move(candidate), error);
+}
+
+bool BoardSeshClient::setNetworkMode(bool networkMode, std::string &error)
+{
+    if (!mutex_) { error = "BoardSesh settings unavailable"; return false; }
+    Lock lock(mutex_);
+    Config candidate = config_;
+    candidate.networkMode = networkMode;
+    return storeConfigLocked(std::move(candidate), error);
+}
+
+bool BoardSeshClient::restartRequired()
+{
+    if (!mutex_) return false;
+    Lock lock(mutex_);
+    return config_.networkMode != networkModeActive_;
+}
+
+bool BoardSeshClient::storeConfigLocked(Config candidate, std::string &error)
+{
+    if (networkModeActive_ && candidate.networkMode && !candidate.key.empty() && !startWorkerLocked())
     {
         error = "Could not start BoardSesh network worker";
         return false;
@@ -223,6 +267,7 @@ bool BoardSeshClient::save(bool enabled, bool adjacent, const std::string &newKe
     cJSON_AddNumberToObject(saved.get(), "boardId", candidate.boardId);
     cJSON_AddBoolToObject(saved.get(), "enabled", candidate.enabled);
     cJSON_AddBoolToObject(saved.get(), "adjacent", candidate.adjacent);
+    cJSON_AddBoolToObject(saved.get(), "networkMode", candidate.networkMode);
     const std::string json = stringify(saved.get());
     Preferences prefs;
     if (json.empty() || !prefs.begin("boardsesh", false)) { error = "Could not open BoardSesh settings"; return false; }
@@ -233,7 +278,8 @@ bool BoardSeshClient::save(bool enabled, bool adjacent, const std::string &newKe
     config_ = std::move(candidate);
     ++generation_;
     haveRoute_ = false;
-    status_ = config_.key.empty() ? "Disabled" : "Connecting";
+    status_ = config_.networkMode != networkModeActive_ ? "Restart required" :
+        !networkModeActive_ ? "Bluetooth mode" : config_.key.empty() ? "No key configured" : "Connecting";
     error.clear();
     return true;
 }
@@ -244,6 +290,7 @@ std::string BoardSeshClient::statusJson()
     Lock lock(mutex_);
     Json result = object();
     cJSON_AddBoolToObject(result.get(), "enabled", config_.enabled);
+    cJSON_AddBoolToObject(result.get(), "networkMode", networkModeActive_);
     cJSON_AddBoolToObject(result.get(), "adjacent", config_.adjacent);
     cJSON_AddBoolToObject(result.get(), "keyConfigured", !config_.key.empty());
     cJSON_AddNumberToObject(result.get(), "boardId", config_.boardId);
@@ -264,7 +311,7 @@ bool BoardSeshClient::enabled(uint32_t &generation)
     if (!mutex_) { generation = 0; return false; }
     Lock lock(mutex_);
     generation = generation_;
-    return config_.enabled;
+    return networkModeActive_ && config_.networkMode && config_.enabled;
 }
 
 bool BoardSeshClient::takeRoute(BoardSeshRoute &route)
@@ -280,7 +327,7 @@ bool BoardSeshClient::takeRoute(BoardSeshRoute &route)
 void BoardSeshClient::publishRoute(const BoardSeshRoute &route)
 {
     Lock lock(mutex_);
-    if (route.generation != generation_ || !config_.enabled) return;
+    if (route.generation != generation_ || !config_.networkMode || !config_.enabled) return;
     route_ = route;
     haveRoute_ = true;
 }
@@ -362,7 +409,7 @@ void BoardSeshClient::task()
         uint32_t generation;
         {
             Lock lock(mutex_);
-            if (config_.key.empty())
+            if (!config_.networkMode || config_.key.empty())
             {
                 workerTask_ = nullptr;
                 return;
@@ -423,6 +470,16 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
 {
     drainEvents();
     setStatus(generation, "Connecting to BoardSesh");
+    const uint32_t freeHeap = ESP.getFreeHeap(), largest = ESP.getMaxAllocHeap();
+    appLogPrintf("[BOARDSESH] Before TLS: heap %u bytes, largest block %u bytes\n",
+        static_cast<unsigned>(freeHeap), static_cast<unsigned>(largest));
+    // The SDK uses two 16 KiB TLS record buffers plus the WebSocket task,
+    // certificates and handshake state. Defer instead of exhausting the heap.
+    if (!boardseshTlsMemoryReady(freeHeap, largest))
+    {
+        setStatus(generation, "Insufficient RAM for TLS; retrying");
+        return false;
+    }
     esp_websocket_client_config_t options{};
     options.uri = "wss://ws.boardsesh.com/graphql";
     options.subprotocol = "graphql-transport-ws";
@@ -452,7 +509,7 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
     uint32_t pendingDeadline = 0;
     std::string historyData;
     uint32_t historyDeadline = 0;
-    const char *failure = "Disconnected; retrying";
+    const char *failure = "WebSocket connection failed; see live log";
 
     auto startRoute = [&](const cJSON *climb, bool history) {
         const uint32_t seq = sequence(climb);
@@ -517,6 +574,8 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
         queuedBytes_.fetch_sub(event->text.size());
         if (event->code == WEBSOCKET_EVENT_CONNECTED)
         {
+            appLogLine("[BOARDSESH] TLS and WebSocket connected; authenticating");
+            failure = "WebSocket disconnected before authentication";
             Json init = object();
             cJSON_AddStringToObject(init.get(), "type", "connection_init");
             cJSON *payload = cJSON_AddObjectToObject(init.get(), "payload");
@@ -542,6 +601,8 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
         if (type == "connection_ack" && !acknowledged)
         {
             acknowledged = true;
+            appLogLine("[BOARDSESH] WebSocket acknowledged; requesting board list");
+            failure = "WebSocket disconnected before board list";
             if (!sendOperation(socket, "boards", BOARDS_QUERY)) break;
             deadline = millis() + 15000;
             continue;
@@ -586,13 +647,16 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
                 if (board.id == config.boardId && board.uuid == config.uuid) selected = board;
                 if (boards.size() < MAX_BOARDS) boards.push_back(std::move(board));
             }
+            const size_t compatibleBoards = boards.size();
+            appLogPrintf("[BOARDSESH] Found %u compatible MoonBoards among %d owned boards\n",
+                static_cast<unsigned>(compatibleBoards), cJSON_GetArraySize(list));
             {
                 Lock lock(mutex_);
                 if (generation == generation_) boards_ = std::move(boards);
             }
             if (!config.enabled)
             {
-                setStatus(generation, "Board list ready; select your MoonBoard");
+                setStatus(generation, compatibleBoards ? "Board list ready; select your MoonBoard" : "No compatible owned MoonBoard found");
                 success = true;
                 break;
             }
@@ -600,6 +664,7 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
             if (notBefore.empty()) notBefore = utcTime(time(nullptr));
             if (!sendOperation(socket, "wall", WALL_QUERY, boardVariables(selected))) break;
             listening = true;
+            failure = "Disconnected; retrying";
             // Query only metadata, then fetch the rules and frames for the newest
             // relevant climb. This bounds the initial history response on ESP32.
             if (!sendOperation(socket, "history", HISTORY_QUERY, boardVariables(selected))) break;

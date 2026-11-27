@@ -29,6 +29,10 @@ class BoardSeshClient
 {
 public:
     bool begin(uint8_t rows);
+    bool start();
+    bool networkModeActive() const { return networkModeActive_; }
+    bool setNetworkMode(bool networkMode, std::string &error);
+    bool restartRequired();
     bool save(bool enabled, bool adjacent, const std::string &newKey,
               bool clearKey, int boardId, std::string &error);
     std::string statusJson();
@@ -39,6 +43,7 @@ private:
     struct Config
     {
         bool enabled = false, adjacent = false;
+        bool networkMode = false;
         std::string key, uuid;
         int boardId = 0;
     };
@@ -47,6 +52,7 @@ private:
     static void socketEvent(void *context, esp_event_base_t, int32_t event, void *data);
     void task();
     bool startWorkerLocked();
+    bool storeConfigLocked(Config candidate, std::string &error);
     bool runConnection(const Config &config, uint32_t generation,
                        uint32_t &lastSeq, std::string &notBefore);
     void setStatus(uint32_t generation, const char *status);
@@ -57,6 +63,7 @@ private:
     QueueHandle_t events_ = nullptr;
     TaskHandle_t workerTask_ = nullptr;
     Config config_;
+    bool networkModeActive_ = false;
     uint32_t generation_ = 1;
     uint8_t rows_ = 0;
     std::vector<BoardSeshBoard> boards_;

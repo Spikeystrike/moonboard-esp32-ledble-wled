@@ -67,10 +67,8 @@ MoonboardBleServer::MoonboardBleServer()
 {
 }
 
-bool MoonboardBleServer::begin(const char *localName)
+bool MoonboardBleServer::prepareIdentity(const char *localName)
 {
-    if (server_ != nullptr)
-        return true;
     if (localName == nullptr || localName[0] == '\0')
         return false;
 
@@ -81,8 +79,13 @@ bool MoonboardBleServer::begin(const char *localName)
     // A complete name AD structure needs two additional bytes. Keep it
     // inside the 31-byte legacy scan response rather than advertising a
     // shortened serial that could identify a different controller.
-    if (identity_.name.size() > 29)
-        return false;
+    return identity_.name.size() <= 29;
+}
+
+bool MoonboardBleServer::begin(const char *localName)
+{
+    if (server_ != nullptr) return true;
+    if (!prepareIdentity(localName)) return false;
 
     receiveMutex_ = xSemaphoreCreateMutex();
     if (receiveMutex_ == nullptr)

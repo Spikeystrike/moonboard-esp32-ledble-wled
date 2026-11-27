@@ -392,7 +392,7 @@ void SettingsWebServer::handleClient()
         static_cast<uint32_t>(millis()) - otaRestartStartedAtMs_ >=
             OTA_RESTART_DELAY_MS)
     {
-        appLogLine("[OTA] Restarting into the new firmware");
+        appLogLine(controllerRestartPending_ ? "[BOARDSESH] Restarting to apply controller mode" : "[OTA] Restarting into the new firmware");
         delay(50);
         ESP.restart();
     }
@@ -464,6 +464,7 @@ void SettingsWebServer::handleBoardSeshPage()
         static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
     static const char content[] PROGMEM = R"HTML(
 <p><a href="/"><span data-en="Back to settings" data-de="Zurück zu den Einstellungen">Back to settings</span></a> · <a href="/ota"><span data-en="Update firmware" data-de="Firmware aktualisieren">Update firmware</span></a></p>
+<section><h2><span data-en="Operating mode" data-de="Betriebsmodus">Operating mode</span></h2><p id="transportState"></p><p class="hint"><span data-en="Bluetooth and BoardSesh use separate modes to free enough RAM for secure networking. Switching modes restarts the Olimex. Your settings and key are retained." data-de="Bluetooth und BoardSesh arbeiten in getrennten Modi, damit genug RAM für die verschlüsselte Verbindung frei ist. Ein Moduswechsel startet den Olimex neu. Einstellungen und Key bleiben erhalten.">Bluetooth and BoardSesh use separate modes to free enough RAM for secure networking. Switching modes restarts the Olimex. Your settings and key are retained.</span></p><button id="switchTransport" type="button" disabled>—</button></section>
 <section><h2><span data-en="Controller connection" data-de="Controller-Verbindung">Controller connection</span></h2>
 <p class="hint"><span data-en="Register an ESP32 controller in BoardSesh (choose Spraywall), then save its API key here. Use a trusted local network to enter the key." data-de="Registriere in BoardSesh einen ESP32-Controller (Spraywall auswählen) und speichere dessen API-Key hier. Verwende zur Eingabe des Schlüssels ein vertrauenswürdiges lokales Netzwerk.">Register an ESP32 controller in BoardSesh (choose Spraywall), then save its API key here. Use a trusted local network to enter the key.</span></p>
 <p id="keyState" class="hint"></p><form id="keyForm"><label><span data-en="Controller API key" data-de="Controller-API-Key">Controller API key</span><input id="key" type="password" maxlength="256" autocomplete="new-password" required></label><button type="submit"><span data-en="Save key and load boards" data-de="Key speichern und Boards laden">Save key and load boards</span></button></form>
@@ -472,16 +473,25 @@ void SettingsWebServer::handleBoardSeshPage()
 <label style="display:flex;flex-direction:row;align-items:center"><input id="networkEnabled" type="checkbox"><span data-en="Enable BoardSesh network control" data-de="BoardSesh-Netzwerksteuerung aktivieren">Enable BoardSesh network control</span></label>
 <label style="display:flex;flex-direction:row;align-items:center"><input id="networkAdjacent" type="checkbox"><span data-en="Additional light above holds" data-de="Zusatzlicht oberhalb der Griffe">Additional light above holds</span></label>
 <button type="submit"><span data-en="Save and apply" data-de="Speichern und anwenden">Save and apply</span></button></form>
-<p class="hint"><span data-en="With network control enabled, turn on Lit by a wall device under Edit board → Lights in BoardSesh. Bluetooth takes priority while a phone is connected. Kickers are illuminated only after the route rules confirm they are permitted." data-de="Aktiviere bei eingeschalteter Netzwerksteuerung in BoardSesh unter Board bearbeiten → Beleuchtung die Option Lit by a wall device. Bluetooth hat Vorrang, solange ein Handy verbunden ist. Kicker leuchten erst, sobald die Routenregeln sie erlauben.">With network control enabled, turn on Lit by a wall device under Edit board → Lights in BoardSesh. Bluetooth takes priority while a phone is connected. Kickers are illuminated only after the route rules confirm they are permitted.</span></p>
+<p class="hint"><span data-en="Enable network control to light routes from the selected board automatically. If unchecked, only the board list is loaded. In BoardSesh, enable Lit by a wall device under Edit board → Lights. Kickers light only if the route rules allow them." data-de="Aktiviere die Netzwerksteuerung, um Routen des ausgewählten Boards automatisch zu beleuchten. Ohne Haken wird nur die Board-Liste geladen. Aktiviere in BoardSesh unter Board bearbeiten → Beleuchtung die Option Lit by a wall device. Kicker leuchten nur, wenn die Routenregeln sie erlauben.">Enable network control to light routes from the selected board automatically. If unchecked, only the board list is loaded. In BoardSesh, enable Lit by a wall device under Edit board → Lights. Kickers light only if the route rules allow them.</span></p>
 <p><span data-en="Connection status" data-de="Verbindungsstatus">Connection status</span>: <strong id="bsStatus">—</strong></p><p id="bsResult" aria-live="polite"></p></section><form method="post" action="/ota/logout"><input type="hidden" name="next" value="boardsesh"><button type="submit" class="secondary"><span data-en="Sign out" data-de="Abmelden">Sign out</span></button></form>
 <script>
 document.addEventListener('DOMContentLoaded',()=>{
- const $=id=>document.getElementById(id); let cfg, busy=false, editing=false, signature='';
- const deStatus={'Disabled':'Deaktiviert','Unavailable':'Nicht verfügbar','Connecting':'Verbindung wird aufgebaut','Waiting for Ethernet':'Warte auf Ethernet','Waiting for network time (TLS)':'Warte auf Netzwerkzeit (TLS)','Connecting to BoardSesh':'Verbindung mit BoardSesh wird aufgebaut','Board list ready; select your MoonBoard':'Board-Liste geladen. Wähle dein MoonBoard.','Listening for BoardSesh routes':'Warte auf BoardSesh-Routen','Disconnected; retrying':'Verbindung getrennt. Neuer Versuch.','Board list unavailable; check controller API key':'Board-Liste nicht verfügbar. Prüfe den Controller-API-Key.','Board feed unavailable; check board access':'Board-Feed nicht verfügbar. Prüfe den Board-Zugriff.','Selected board missing or incompatible with firmware layout':'Board fehlt oder passt nicht zum Firmware-Layout','BoardSesh connection or board list timed out':'Zeitüberschreitung bei Verbindung oder Board-Liste','Could not allocate WebSocket':'Nicht genügend Speicher für WebSocket','Could not start WebSocket':'WebSocket konnte nicht gestartet werden','Could not start network worker':'Netzwerkprozess konnte nicht gestartet werden','Invalid WebSocket message; retrying':'Ungültige WebSocket-Nachricht. Neuer Versuch.','WebSocket receive limit reached; retrying':'WebSocket-Empfangslimit erreicht. Neuer Versuch.'};
- function showStatus(s){$('bsStatus').textContent=tr(s.status,deStatus[s.status]||s.status);$('keyState').textContent=s.keyConfigured?tr('Key saved.','Key gespeichert.'):tr('No key saved.','Kein Key gespeichert.');$('forgetKey').disabled=!s.keyConfigured}
- async function refresh(force=false){if(busy&&!force)return;try{const r=await fetch('/api/boardsesh',{cache:'no-store'});if(r.status===401){location.href='/boardsesh';return}if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json();cfg=s;showStatus(s);const next=JSON.stringify(s.boards),select=$('boardSelect');if(next!==signature||force){const choice=editing&&!force?select.value:String(s.boardId||0);select.replaceChildren(new Option(tr('Select a board','Board auswählen'),'0'));for(const b of s.boards)select.add(new Option(b.name,b.id));if(choice!=='0'&&![...select.options].some(o=>o.value===choice))select.add(new Option(tr('Saved board (waiting for list)','Gespeichertes Board (warte auf Liste)'),choice));select.value=choice;signature=next}if(!editing||force){select.value=String(s.boardId||0);$('networkEnabled').checked=s.enabled;$('networkAdjacent').checked=s.adjacent}}catch(e){$('bsStatus').textContent=e.message}}
- async function save(data){if(busy)return;busy=true;$('bsResult').textContent=tr('Saving…','Speichern…');try{const r=await fetch('/api/boardsesh',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});if(r.status===401){location.href='/boardsesh';return}const result=await r.json();if(!r.ok||!result.ok)throw Error(result.message);$('key').value='';editing=false;await refresh(true);$('bsResult').textContent=tr('Saved.','Gespeichert.')}catch(e){$('bsResult').textContent=e.message}finally{busy=false}}
- $('keyForm').onsubmit=e=>{e.preventDefault();save({action:'key',key:$('key').value.trim()})};$('forgetKey').onclick=()=>{if(confirm(tr('Remove the key and disable BoardSesh control?','Key löschen und BoardSesh-Steuerung deaktivieren?')))save({action:'clear'})};
+ const $=id=>document.getElementById(id); let cfg, busy=false, editing=false, restarting=false, signature='';
+ const deStatus={'Disabled':'Deaktiviert','Bluetooth mode':'Bluetooth-Modus','No key configured':'Kein API-Key gespeichert','Restart required':'Neustart erforderlich','Unavailable':'Nicht verfügbar','Connecting':'Verbindung wird aufgebaut','Waiting for Ethernet':'Warte auf Ethernet','Waiting for network time (TLS)':'Warte auf Netzwerkzeit (TLS)','Connecting to BoardSesh':'Verbindung mit BoardSesh wird aufgebaut','Board list ready; select your MoonBoard':'Board-Liste geladen. Wähle dein MoonBoard.','No compatible owned MoonBoard found':'Kein passendes eigenes MoonBoard gefunden','Listening for BoardSesh routes':'Warte auf BoardSesh-Routen','Disconnected; retrying':'Verbindung getrennt. Neuer Versuch.','WebSocket connection failed; see live log':'WebSocket-Verbindung fehlgeschlagen. Siehe Live-Log.','WebSocket disconnected before authentication':'WebSocket vor der Anmeldung getrennt','WebSocket disconnected before board list':'WebSocket vor der Board-Liste getrennt','Insufficient RAM for TLS; retrying':'Nicht genügend RAM für TLS. Neuer Versuch.','Board list unavailable; check controller API key':'Board-Liste nicht verfügbar. Prüfe den Controller-API-Key.','Board feed unavailable; check board access':'Board-Feed nicht verfügbar. Prüfe den Board-Zugriff.','Selected board missing or incompatible with firmware layout':'Board fehlt oder passt nicht zum Firmware-Layout','BoardSesh connection or board list timed out':'Zeitüberschreitung bei Verbindung oder Board-Liste','Could not allocate WebSocket':'Nicht genügend Speicher für WebSocket','Could not start WebSocket':'WebSocket konnte nicht gestartet werden','Could not start network worker':'Netzwerkprozess konnte nicht gestartet werden','Invalid WebSocket message; retrying':'Ungültige WebSocket-Nachricht. Neuer Versuch.','WebSocket receive limit reached; retrying':'WebSocket-Empfangslimit erreicht. Neuer Versuch.'};
+ function showStatus(s){
+  $('bsStatus').textContent=tr(s.status,deStatus[s.status]||s.status);
+  $('keyState').textContent=s.keyConfigured?tr('Key saved.','Key gespeichert.'):tr('No key saved.','Kein Key gespeichert.');
+  $('forgetKey').disabled=!s.keyConfigured;
+  $('transportState').textContent=s.networkMode?tr('Active: BoardSesh network mode (Bluetooth off)','Aktiv: BoardSesh-Netzwerkmodus (Bluetooth aus)'):tr('Active: Bluetooth mode','Aktiv: Bluetooth-Modus');
+  $('switchTransport').textContent=s.networkMode?tr('Switch to Bluetooth (restart)','Zu Bluetooth wechseln (Neustart)'):tr('Switch to BoardSesh network mode (restart)','Zu BoardSesh-Netzwerkmodus wechseln (Neustart)');
+  $('switchTransport').disabled=false;
+  for(const el of $('modeForm').elements)el.disabled=!s.networkMode;
+ }
+ async function refresh(force=false){if(restarting||(busy&&!force))return;try{const r=await fetch('/api/boardsesh',{cache:'no-store'});if(r.status===401){location.href='/boardsesh';return}if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json();cfg=s;showStatus(s);const next=JSON.stringify(s.boards),select=$('boardSelect');if(next!==signature||force){const choice=editing&&!force?select.value:String(s.boardId||0);select.replaceChildren(new Option(tr('Select a board','Board auswählen'),'0'));for(const b of s.boards)select.add(new Option(b.name,b.id));if(choice!=='0'&&![...select.options].some(o=>o.value===choice))select.add(new Option(tr('Saved board (waiting for list)','Gespeichertes Board (warte auf Liste)'),choice));select.value=choice;signature=next}if(!editing||force){select.value=String(s.boardId||0);$('networkEnabled').checked=s.enabled;$('networkAdjacent').checked=s.adjacent}}catch(e){$('bsStatus').textContent=e.message}}
+ async function save(data){if(busy||restarting)return;busy=true;$('bsResult').textContent=tr('Saving…','Speichern…');try{const r=await fetch('/api/boardsesh',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});if(r.status===401){location.href='/boardsesh';return}const result=await r.json();if(!r.ok||!result.ok)throw Error(result.message);$('key').value='';editing=false;if(result.restartRequired){restarting=true;$('bsResult').textContent=tr('Saved. Restarting… Sign in again afterwards.','Gespeichert. Neustart… Danach erneut anmelden.');$('switchTransport').disabled=true;setTimeout(()=>location.href='/boardsesh',7000);return}await refresh(true);$('bsResult').textContent=tr('Saved.','Gespeichert.')}catch(e){$('bsResult').textContent=e.message}finally{busy=false}}
+ $('keyForm').onsubmit=e=>{e.preventDefault();if(cfg&&!cfg.networkMode&&!confirm(tr('Save key and restart in BoardSesh network mode? Bluetooth will be off.','Key speichern und im BoardSesh-Netzwerkmodus neu starten? Bluetooth wird deaktiviert.')))return;save({action:'key',key:$('key').value.trim()})};$('forgetKey').onclick=()=>{if(confirm(tr('Remove the key and disable BoardSesh control?','Key löschen und BoardSesh-Steuerung deaktivieren?')))save({action:'clear'})};
+ $('switchTransport').onclick=()=>{if(cfg&&confirm(tr('Restart to switch operating mode?','Zum Wechsel des Betriebsmodus neu starten?')))save({action:'transport',networkMode:cfg.networkMode?'0':'1'})};
  $('modeForm').oninput=()=>editing=true;$('modeForm').onsubmit=e=>{e.preventDefault();save({action:'mode',boardId:$('boardSelect').value,enabled:$('networkEnabled').checked?'1':'0',adjacent:$('networkAdjacent').checked?'1':'0'})};
  $('languageToggle').addEventListener('click',()=>{if(cfg){showStatus(cfg);$('boardSelect').options[0].textContent=tr('Select a board','Board auswählen')}});refresh(true);setInterval(refresh,2000);
 });
@@ -511,6 +521,7 @@ void SettingsWebServer::handleBoardSeshSave()
         return;
     }
     if (!boardsesh_) { sendResult(false, "BoardSesh unavailable"); return; }
+    if (otaRestartPending_ || otaUploadStarted_) { sendResult(false, "A firmware update or restart is pending"); return; }
     std::string error;
     const String action = server_.arg("action");
     bool ok = false;
@@ -521,6 +532,12 @@ void SettingsWebServer::handleBoardSeshSave()
         ok = boardsesh_->save(false, false, key.c_str(), false, 0, error);
     }
     else if (action == "clear") ok = boardsesh_->save(false, false, "", true, 0, error);
+    else if (action == "transport")
+    {
+        const String mode = server_.arg("networkMode");
+        if (mode != "0" && mode != "1") { sendResult(false, "Invalid operating mode"); return; }
+        ok = boardsesh_->setNetworkMode(mode == "1", error);
+    }
     else if (action == "mode")
     {
         uint32_t id = 0;
@@ -531,6 +548,15 @@ void SettingsWebServer::handleBoardSeshSave()
         ok = boardsesh_->save(server_.arg("enabled") == "1", server_.arg("adjacent") == "1", "", false, id, error);
     }
     else { sendResult(false, "Unknown BoardSesh action"); return; }
+    if (ok && boardsesh_->restartRequired())
+    {
+        allOff_();
+        controllerRestartPending_ = true;
+        otaRestartPending_ = true;
+        otaRestartStartedAtMs_ = static_cast<uint32_t>(millis());
+        server_.send(200, "application/json", "{\"ok\":true,\"restartRequired\":true}");
+        return;
+    }
     sendResult(ok, ok ? "BoardSesh settings saved" : error);
 }
 

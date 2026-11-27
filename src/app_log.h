@@ -4,4 +4,5 @@
 
 void appLogLine(const char *message);
 void appLogPrintf(const char *format, ...);
+void appLogEnableNetworkDiagnostics();
 LiveLogBuffer &appLogBuffer();

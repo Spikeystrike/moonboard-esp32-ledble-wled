@@ -72,6 +72,23 @@ void test_ble_identity_changes_when_any_factory_mac_byte_changes()
     TEST_ASSERT_EQUAL_STRING(original.serial.c_str(), renamed.serial.c_str());
 }
 
+void test_boardsesh_boot_mode_migrates_key_and_respects_explicit_choice()
+{
+    TEST_ASSERT_FALSE(boardseshBootNetworkMode(false, false, false)); // fresh BLE installation
+    TEST_ASSERT_TRUE(boardseshBootNetworkMode(false, false, true)); // saved 1.6.2 key
+    TEST_ASSERT_FALSE(boardseshBootNetworkMode(true, false, true)); // switch to BLE, retain key
+    TEST_ASSERT_TRUE(boardseshBootNetworkMode(true, true, false)); // network mode awaiting key
+}
+
+void test_boardsesh_tls_defers_when_heap_is_fragmented_or_too_small()
+{
+    // Values observed in the 1.6.2 connection failure logs.
+    TEST_ASSERT_FALSE(boardseshTlsMemoryReady(38884, 11252));
+    TEST_ASSERT_FALSE(boardseshTlsMemoryReady(38928, 19444));
+    TEST_ASSERT_FALSE(boardseshTlsMemoryReady(98000, 12000));
+    TEST_ASSERT_TRUE(boardseshTlsMemoryReady(98000, 41000));
+}
+
 void test_boardsesh_frames_map_row_major_ids_to_moonboard_snake()
 {
     std::string problem;
@@ -608,6 +625,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_ble_identity_preserves_all_mac_bytes_and_leading_zeros);
     RUN_TEST(test_ble_identity_changes_when_any_factory_mac_byte_changes);
     RUN_TEST(test_boardsesh_frames_map_row_major_ids_to_moonboard_snake);
+    RUN_TEST(test_boardsesh_boot_mode_migrates_key_and_respects_explicit_choice);
+    RUN_TEST(test_boardsesh_tls_defers_when_heap_is_fragmented_or_too_small);
     RUN_TEST(test_boardsesh_frames_reject_unknown_roles_and_invalid_holds);
     RUN_TEST(test_boardsesh_kicker_follows_moonboard_foot_rules);
     RUN_TEST(test_web_session_accepts_shared_cookie_and_requires_current_token);

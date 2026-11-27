@@ -104,11 +104,16 @@ uses the same WLED mapping and colors as the Bluetooth mode.
    feed; copy the controller API key shown after registration.
 2. On the Olimex setup page, open **BoardSesh**. Sign in directly on that page
    with the existing OTA password (set one first if necessary). Enter the controller API
-   key and choose **Save key and load boards**.
+   key and choose **Save key and load boards**. In Bluetooth mode this saves
+   the key, selects network mode, and restarts the Olimex; sign in again after
+   the restart. An existing key saved by versions 1.6.0–1.6.2 automatically
+   selects network mode after updating to 1.6.3.
 3. Select your MoonBoard from the discovered boards, enable network control,
    optionally enable the additional light above holds, and save. The status
    should become **Listening for BoardSesh routes**. Only owned MoonBoards
-   matching the firmware layout are listed.
+   matching the firmware layout are listed. The board list loads even while
+   the **Enable BoardSesh network control** checkbox is unchecked; checking it
+   enables automatic route lighting for the selected board.
 4. In BoardSesh, edit that board's **Lights** settings. Leave **Board has LED
    lights** enabled and enable **Lit by a wall device**. You and your visitors
    can then choose **Take the wall** to light climbs without connecting over BLE.
@@ -121,9 +126,13 @@ When network control is enabled:
   campus/footless routes suppress them; footless-with-kickboard routes allow
   them. A normal MoonBoard route without a rule token allows the kicker. If
   the rule lookup fails or the route is inaccessible, the kicker remains dark.
-- The original MoonBoard app continues to work over BLE and has priority while
-  connected. BLE-only routes retain the existing kicker setting because the
-  legacy protocol does not provide the foot-rule metadata.
+- Beginning with 1.6.3, network mode releases the Bluetooth stack memory before
+  connecting, because the ESP32 cannot reliably allocate the TLS buffers with
+  Bluetooth active. Use **Switch to Bluetooth (restart)** on the BoardSesh
+  page to use the original MoonBoard app again. This retains the controller key,
+  selected board, and lighting settings. To return, use **Switch to BoardSesh
+  network mode (restart)**. BLE-only routes retain the kicker setting because
+  the legacy protocol does not provide the foot-rule metadata.
 - Explicit clear events, the local off button, and the configured route timeout
   switch all LEDs off. Disconnecting a BoardSesh phone alone does not clear the
   last climb. After reconnecting, the bridge can recover recent selections made
@@ -135,7 +144,8 @@ verification. The embedded certificate file contains public trust roots. The
 controller key is stored separately in NVS, never returned by the settings API,
 and excluded from configuration backups. It can be replaced or removed from
 the password-protected BoardSesh page. Connection and rule status are shown in
-the live log.
+the live log, including heap availability, connection phases and selected TLS
+error codes. Neither the API key nor raw WebSocket payloads are logged there.
 
 ### Web setup and persistent settings
 
@@ -175,7 +185,7 @@ automatic scrolling.
 
 All web pages use English by default. The flag button in the upper-right corner
 switches between English and German, and the choice is retained in the
-browser's local storage. The footer shows firmware version `1.6.2` and the
+browser's local storage. The footer shows firmware version `1.6.3` and the
 compile timestamp. The same information is available from `/api/config` and in
 the startup log, so the running version can be checked after an OTA restart.
 

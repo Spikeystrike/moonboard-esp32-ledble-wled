@@ -118,5 +118,6 @@ private:
     std::string otaUploadError_;
     size_t otaUploadSize_;
     bool otaRestartPending_;
+    bool controllerRestartPending_ = false;
     uint32_t otaRestartStartedAtMs_;
 };

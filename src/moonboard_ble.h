@@ -28,6 +28,7 @@ class MoonboardBleServer
 public:
     MoonboardBleServer();
 
+    bool prepareIdentity(const char *localName);
     bool begin(const char *localName);
     const BleDeviceIdentity &identity() const;
     bool connected() const;
