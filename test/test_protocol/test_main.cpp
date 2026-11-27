@@ -12,6 +12,7 @@
 #include "moonboard_protocol.h"
 #include "route_timeout.h"
 #include "runtime_settings.h"
+#include "web_session.h"
 #include "wled_payload.h"
 
 void setUp() {}
@@ -111,6 +112,41 @@ void test_boardsesh_kicker_follows_moonboard_foot_rules()
     TEST_ASSERT_FALSE(boardseshAllowsKicker({"campus"}));
     TEST_ASSERT_FALSE(boardseshAllowsKicker({"method_footless"}));
     TEST_ASSERT_FALSE(boardseshAllowsKicker({"method_footless_kickboard", "no_kickboard"}));
+}
+
+void test_web_session_accepts_shared_cookie_and_requires_current_token()
+{
+    WebSession session;
+    const std::string before = "moonboard_session=first-session";
+    const std::string current = "moonboard_session=second-session";
+    TEST_ASSERT_TRUE(session.check(before, 0) == SessionState::NotStarted);
+    session.start("first-session", 100);
+    TEST_ASSERT_EQUAL_STRING("moonboard_session=first-session; Path=/; HttpOnly; SameSite=Lax", session.setCookieHeader().c_str());
+    TEST_ASSERT_TRUE(session.check("other=123;\t" + before + " ; another=blue", 110) == SessionState::Valid);
+    TEST_ASSERT_TRUE(session.check("ota_session=first-session", 120) == SessionState::Missing);
+    TEST_ASSERT_TRUE(session.check(current, 130) == SessionState::Mismatch);
+    TEST_ASSERT_TRUE(session.check(before + "; " + current, 140) == SessionState::Mismatch);
+    session.start("second-session", 150);
+    TEST_ASSERT_TRUE(session.check(before, 160) == SessionState::Mismatch);
+    TEST_ASSERT_TRUE(session.check(current, 170) == SessionState::Valid);
+    session.clear();
+    TEST_ASSERT_TRUE(session.check(current, 180) == SessionState::NotStarted);
+    TEST_ASSERT_TRUE(session.setCookieHeader().empty());
+}
+
+void test_web_session_expires_and_only_authenticated_activity_refreshes_it()
+{
+    WebSession session;
+    const std::string cookie = "moonboard_session=valid";
+    const uint32_t start = UINT32_MAX - 100;
+    session.start("valid", start);
+    const uint32_t refreshed = start + 1000;
+    TEST_ASSERT_TRUE(session.check(cookie, refreshed) == SessionState::Valid);
+    TEST_ASSERT_TRUE(session.check("", refreshed + 500) == SessionState::Missing);
+    TEST_ASSERT_TRUE(session.check("moonboard_session=invalid", refreshed + 600) == SessionState::Mismatch);
+    TEST_ASSERT_TRUE(session.check(cookie, refreshed + WebSession::TIMEOUT_MS - 1, false) == SessionState::Valid);
+    TEST_ASSERT_TRUE(session.check(cookie, refreshed + WebSession::TIMEOUT_MS) == SessionState::Expired);
+    TEST_ASSERT_TRUE(session.check(cookie, refreshed + WebSession::TIMEOUT_MS + 1) == SessionState::NotStarted);
 }
 
 void test_parser_emits_configuration_and_problem()
@@ -574,6 +610,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_boardsesh_frames_map_row_major_ids_to_moonboard_snake);
     RUN_TEST(test_boardsesh_frames_reject_unknown_roles_and_invalid_holds);
     RUN_TEST(test_boardsesh_kicker_follows_moonboard_foot_rules);
+    RUN_TEST(test_web_session_accepts_shared_cookie_and_requires_current_token);
+    RUN_TEST(test_web_session_expires_and_only_authenticated_activity_refreshes_it);
     RUN_TEST(test_parser_emits_configuration_and_problem);
     RUN_TEST(test_parser_accepts_compact_additional_led_prefix);
     RUN_TEST(test_parser_keeps_compact_prefix_across_ble_fragments);

@@ -15,6 +15,7 @@
 
 #include "app_log.h"
 #include "boardsesh_protocol.h"
+#include "firmware_info.h"
 
 extern const char boardseshRoots[] asm("_binary_certs_boardsesh_roots_pem_start");
 
@@ -153,7 +154,7 @@ bool BoardSeshClient::begin(uint8_t rows)
     if (config_.boardId <= 0 || config_.uuid.empty()) config_.enabled = false;
     mutex_ = xSemaphoreCreateMutex();
     events_ = xQueueCreate(6, sizeof(SocketEvent *));
-    if (!mutex_ || !events_ || xTaskCreate(taskEntry, "boardsesh", 8192, this, 1, nullptr) != pdPASS)
+    if (!mutex_ || !events_)
     {
         if (mutex_) vSemaphoreDelete(mutex_);
         if (events_) vQueueDelete(events_);
@@ -162,7 +163,24 @@ bool BoardSeshClient::begin(uint8_t rows)
         appLogLine("[BOARDSESH] Could not start network worker");
         return false;
     }
+    // Keep the worker stack free until a controller key actually needs it.
+    // This leaves more heap for the ordinary BLE/WLED and web/OTA paths.
+    Lock lock(mutex_);
+    if (!config_.key.empty() && !startWorkerLocked())
+    {
+        status_ = "Could not start network worker";
+        appLogLine("[BOARDSESH] Could not start network worker");
+        return false;
+    }
     return true;
+}
+
+bool BoardSeshClient::startWorkerLocked()
+{
+    if (workerTask_) return true;
+    if (xTaskCreate(taskEntry, "boardsesh", 8192, this, 1, &workerTask_) == pdPASS) return true;
+    workerTask_ = nullptr;
+    return false;
 }
 
 bool BoardSeshClient::save(bool enabled, bool adjacent, const std::string &newKey,
@@ -193,6 +211,11 @@ bool BoardSeshClient::save(bool enabled, bool adjacent, const std::string &newKe
             error = "Save the API key and select a compatible MoonBoard first";
             return false;
         }
+    }
+    if (!candidate.key.empty() && !startWorkerLocked())
+    {
+        error = "Could not start BoardSesh network worker";
+        return false;
     }
     Json saved = object();
     addString(saved.get(), "key", candidate.key);
@@ -274,7 +297,11 @@ void BoardSeshClient::setStatus(uint32_t generation, const char *status)
     if (changed) appLogPrintf("[BOARDSESH] %s\n", status);
 }
 
-void BoardSeshClient::taskEntry(void *context) { static_cast<BoardSeshClient *>(context)->task(); }
+void BoardSeshClient::taskEntry(void *context)
+{
+    static_cast<BoardSeshClient *>(context)->task();
+    vTaskDelete(nullptr);
+}
 
 void BoardSeshClient::drainEvents()
 {
@@ -335,6 +362,11 @@ void BoardSeshClient::task()
         uint32_t generation;
         {
             Lock lock(mutex_);
+            if (config_.key.empty())
+            {
+                workerTask_ = nullptr;
+                return;
+            }
             config = config_;
             generation = generation_;
         }
@@ -346,7 +378,7 @@ void BoardSeshClient::task()
             discovered = false;
             notBefore.clear();
         }
-        if (config.key.empty() || (!config.enabled && discovered))
+        if (!config.enabled && discovered)
         {
             vTaskDelay(pdMS_TO_TICKS(250));
             continue;
@@ -394,7 +426,8 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
     esp_websocket_client_config_t options{};
     options.uri = "wss://ws.boardsesh.com/graphql";
     options.subprotocol = "graphql-transport-ws";
-    options.user_agent = "moonboard-esp32-ledble-wled/1.6.0";
+    const std::string userAgent = std::string("moonboard-esp32-ledble-wled/") + FIRMWARE_VERSION;
+    options.user_agent = userAgent.c_str();
     options.cert_pem = boardseshRoots;
     options.disable_auto_reconnect = true;
     options.task_stack = 8192;

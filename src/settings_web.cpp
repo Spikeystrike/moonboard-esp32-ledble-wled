@@ -14,7 +14,6 @@
 
 namespace
 {
-constexpr uint32_t OTA_SESSION_TIMEOUT_MS = 30UL * 60UL * 1000UL;
 constexpr uint32_t OTA_RESTART_DELAY_MS = 1500;
 constexpr size_t OTA_SESSION_RANDOM_BYTES = 24;
 
@@ -273,31 +272,6 @@ std::string randomHexToken()
     return token;
 }
 
-std::string cookieValue(const std::string &cookies, const char *name)
-{
-    const std::string prefix = std::string(name) + '=';
-    size_t start = 0;
-    while (start < cookies.size())
-    {
-        const size_t end = cookies.find(';', start);
-        size_t fieldStart = start;
-        while (fieldStart < cookies.size() && cookies[fieldStart] == ' ')
-            ++fieldStart;
-        const size_t fieldEnd =
-            end == std::string::npos ? cookies.size() : end;
-        if (cookies.compare(fieldStart, prefix.size(), prefix) == 0)
-        {
-            return cookies.substr(
-                fieldStart + prefix.size(),
-                fieldEnd - fieldStart - prefix.size());
-        }
-        if (end == std::string::npos)
-            break;
-        start = end + 1;
-    }
-    return std::string();
-}
-
 bool constantTimeEquals(
     const std::string &candidate,
     const std::string &expected)
@@ -340,7 +314,6 @@ SettingsWebServer::SettingsWebServer()
       liveLog_(nullptr),
       boardName_(""),
       boardRows_(0),
-      otaSessionLastSeenMs_(0),
       otaUploadAuthorized_(false),
       otaUploadStarted_(false),
       otaUploadSucceeded_(false),
@@ -497,14 +470,13 @@ void SettingsWebServer::handleConfig()
 
 void SettingsWebServer::handleBoardSeshPage()
 {
-    if (!hasValidOtaSession())
+    if (!otaAuth_.configured() || !hasValidOtaSession(true, server_.arg("signin") == "1"))
     {
-        server_.sendHeader("Location", "/ota");
-        server_.send(303, "text/plain", "");
+        sendAdminSignIn(true);
         return;
     }
     std::string content = R"HTML(
-<p><a href="/"><span data-en="Back to settings" data-de="Zurück zu den Einstellungen">Back to settings</span></a></p>
+<p><a href="/"><span data-en="Back to settings" data-de="Zurück zu den Einstellungen">Back to settings</span></a> · <a href="/ota"><span data-en="Update firmware" data-de="Firmware aktualisieren">Update firmware</span></a></p>
 <section><h2><span data-en="Controller connection" data-de="Controller-Verbindung">Controller connection</span></h2>
 <p class="hint"><span data-en="Register an ESP32 controller in BoardSesh (choose Spraywall), then save its API key here. Use a trusted local network to enter the key." data-de="Registriere in BoardSesh einen ESP32-Controller (Spraywall auswählen) und speichere dessen API-Key hier. Verwende zur Eingabe des Schlüssels ein vertrauenswürdiges lokales Netzwerk.">Register an ESP32 controller in BoardSesh (choose Spraywall), then save its API key here. Use a trusted local network to enter the key.</span></p>
 <p id="keyState" class="hint"></p><form id="keyForm"><label><span data-en="Controller API key" data-de="Controller-API-Key">Controller API key</span><input id="key" type="password" maxlength="256" autocomplete="new-password" required></label><button type="submit"><span data-en="Save key and load boards" data-de="Key speichern und Boards laden">Save key and load boards</span></button></form>
@@ -514,14 +486,14 @@ void SettingsWebServer::handleBoardSeshPage()
 <label style="display:flex;flex-direction:row;align-items:center"><input id="networkAdjacent" type="checkbox"><span data-en="Additional light above holds" data-de="Zusatzlicht oberhalb der Griffe">Additional light above holds</span></label>
 <button type="submit"><span data-en="Save and apply" data-de="Speichern und anwenden">Save and apply</span></button></form>
 <p class="hint"><span data-en="With network control enabled, turn on Lit by a wall device under Edit board → Lights in BoardSesh. Bluetooth takes priority while a phone is connected. Kickers are illuminated only after the route rules confirm they are permitted." data-de="Aktiviere bei eingeschalteter Netzwerksteuerung in BoardSesh unter Board bearbeiten → Beleuchtung die Option Lit by a wall device. Bluetooth hat Vorrang, solange ein Handy verbunden ist. Kicker leuchten erst, sobald die Routenregeln sie erlauben.">With network control enabled, turn on Lit by a wall device under Edit board → Lights in BoardSesh. Bluetooth takes priority while a phone is connected. Kickers are illuminated only after the route rules confirm they are permitted.</span></p>
-<p><span data-en="Connection status" data-de="Verbindungsstatus">Connection status</span>: <strong id="bsStatus">—</strong></p><p id="bsResult" aria-live="polite"></p></section>
+<p><span data-en="Connection status" data-de="Verbindungsstatus">Connection status</span>: <strong id="bsStatus">—</strong></p><p id="bsResult" aria-live="polite"></p></section><form method="post" action="/ota/logout"><input type="hidden" name="next" value="boardsesh"><button type="submit" class="secondary"><span data-en="Sign out" data-de="Abmelden">Sign out</span></button></form>
 <script>
 document.addEventListener('DOMContentLoaded',()=>{
  const $=id=>document.getElementById(id); let cfg, busy=false, editing=false, signature='';
- const deStatus={'Disabled':'Deaktiviert','Unavailable':'Nicht verfügbar','Connecting':'Verbindung wird aufgebaut','Waiting for Ethernet':'Warte auf Ethernet','Waiting for network time (TLS)':'Warte auf Netzwerkzeit (TLS)','Connecting to BoardSesh':'Verbindung mit BoardSesh wird aufgebaut','Board list ready; select your MoonBoard':'Board-Liste geladen. Wähle dein MoonBoard.','Listening for BoardSesh routes':'Warte auf BoardSesh-Routen','Disconnected; retrying':'Verbindung getrennt. Neuer Versuch.','Board list unavailable; check controller API key':'Board-Liste nicht verfügbar. Prüfe den Controller-API-Key.','Board feed unavailable; check board access':'Board-Feed nicht verfügbar. Prüfe den Board-Zugriff.','Selected board missing or incompatible with firmware layout':'Board fehlt oder passt nicht zum Firmware-Layout','BoardSesh connection or board list timed out':'Zeitüberschreitung bei Verbindung oder Board-Liste','Could not allocate WebSocket':'Nicht genügend Speicher für WebSocket','Could not start WebSocket':'WebSocket konnte nicht gestartet werden','Invalid WebSocket message; retrying':'Ungültige WebSocket-Nachricht. Neuer Versuch.','WebSocket receive limit reached; retrying':'WebSocket-Empfangslimit erreicht. Neuer Versuch.'};
+ const deStatus={'Disabled':'Deaktiviert','Unavailable':'Nicht verfügbar','Connecting':'Verbindung wird aufgebaut','Waiting for Ethernet':'Warte auf Ethernet','Waiting for network time (TLS)':'Warte auf Netzwerkzeit (TLS)','Connecting to BoardSesh':'Verbindung mit BoardSesh wird aufgebaut','Board list ready; select your MoonBoard':'Board-Liste geladen. Wähle dein MoonBoard.','Listening for BoardSesh routes':'Warte auf BoardSesh-Routen','Disconnected; retrying':'Verbindung getrennt. Neuer Versuch.','Board list unavailable; check controller API key':'Board-Liste nicht verfügbar. Prüfe den Controller-API-Key.','Board feed unavailable; check board access':'Board-Feed nicht verfügbar. Prüfe den Board-Zugriff.','Selected board missing or incompatible with firmware layout':'Board fehlt oder passt nicht zum Firmware-Layout','BoardSesh connection or board list timed out':'Zeitüberschreitung bei Verbindung oder Board-Liste','Could not allocate WebSocket':'Nicht genügend Speicher für WebSocket','Could not start WebSocket':'WebSocket konnte nicht gestartet werden','Could not start network worker':'Netzwerkprozess konnte nicht gestartet werden','Invalid WebSocket message; retrying':'Ungültige WebSocket-Nachricht. Neuer Versuch.','WebSocket receive limit reached; retrying':'WebSocket-Empfangslimit erreicht. Neuer Versuch.'};
  function showStatus(s){$('bsStatus').textContent=tr(s.status,deStatus[s.status]||s.status);$('keyState').textContent=s.keyConfigured?tr('Key saved.','Key gespeichert.'):tr('No key saved.','Kein Key gespeichert.');$('forgetKey').disabled=!s.keyConfigured}
- async function refresh(force=false){if(busy&&!force)return;try{const r=await fetch('/api/boardsesh',{cache:'no-store'});if(r.status===401){location.href='/ota';return}if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json();cfg=s;showStatus(s);const next=JSON.stringify(s.boards),select=$('boardSelect');if(next!==signature||force){const choice=editing&&!force?select.value:String(s.boardId||0);select.replaceChildren(new Option(tr('Select a board','Board auswählen'),'0'));for(const b of s.boards)select.add(new Option(b.name,b.id));if(choice!=='0'&&![...select.options].some(o=>o.value===choice))select.add(new Option(tr('Saved board (waiting for list)','Gespeichertes Board (warte auf Liste)'),choice));select.value=choice;signature=next}if(!editing||force){select.value=String(s.boardId||0);$('networkEnabled').checked=s.enabled;$('networkAdjacent').checked=s.adjacent}}catch(e){$('bsStatus').textContent=e.message}}
- async function save(data){if(busy)return;busy=true;$('bsResult').textContent=tr('Saving…','Speichern…');try{const r=await fetch('/api/boardsesh',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});if(r.status===401){location.href='/ota';return}const result=await r.json();if(!r.ok||!result.ok)throw Error(result.message);$('key').value='';editing=false;await refresh(true);$('bsResult').textContent=tr('Saved.','Gespeichert.')}catch(e){$('bsResult').textContent=e.message}finally{busy=false}}
+ async function refresh(force=false){if(busy&&!force)return;try{const r=await fetch('/api/boardsesh',{cache:'no-store'});if(r.status===401){location.href='/boardsesh';return}if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json();cfg=s;showStatus(s);const next=JSON.stringify(s.boards),select=$('boardSelect');if(next!==signature||force){const choice=editing&&!force?select.value:String(s.boardId||0);select.replaceChildren(new Option(tr('Select a board','Board auswählen'),'0'));for(const b of s.boards)select.add(new Option(b.name,b.id));if(choice!=='0'&&![...select.options].some(o=>o.value===choice))select.add(new Option(tr('Saved board (waiting for list)','Gespeichertes Board (warte auf Liste)'),choice));select.value=choice;signature=next}if(!editing||force){select.value=String(s.boardId||0);$('networkEnabled').checked=s.enabled;$('networkAdjacent').checked=s.adjacent}}catch(e){$('bsStatus').textContent=e.message}}
+ async function save(data){if(busy)return;busy=true;$('bsResult').textContent=tr('Saving…','Speichern…');try{const r=await fetch('/api/boardsesh',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});if(r.status===401){location.href='/boardsesh';return}const result=await r.json();if(!r.ok||!result.ok)throw Error(result.message);$('key').value='';editing=false;await refresh(true);$('bsResult').textContent=tr('Saved.','Gespeichert.')}catch(e){$('bsResult').textContent=e.message}finally{busy=false}}
  $('keyForm').onsubmit=e=>{e.preventDefault();save({action:'key',key:$('key').value.trim()})};$('forgetKey').onclick=()=>{if(confirm(tr('Remove the key and disable BoardSesh control?','Key löschen und BoardSesh-Steuerung deaktivieren?')))save({action:'clear'})};
  $('modeForm').oninput=()=>editing=true;$('modeForm').onsubmit=e=>{e.preventDefault();save({action:'mode',boardId:$('boardSelect').value,enabled:$('networkEnabled').checked?'1':'0',adjacent:$('networkAdjacent').checked?'1':'0'})};
  $('languageToggle').addEventListener('click',()=>{if(cfg){showStatus(cfg);$('boardSelect').options[0].textContent=tr('Select a board','Board auswählen')}});refresh(true);setInterval(refresh,2000);
@@ -845,14 +817,9 @@ void SettingsWebServer::handleTestLed()
 
 void SettingsWebServer::handleOtaPage()
 {
-    if (!otaAuth_.configured())
+    if (!otaAuth_.configured() || !hasValidOtaSession(true, server_.arg("signin") == "1"))
     {
-        sendOtaSetupPage(std::string(), std::string(), 200);
-        return;
-    }
-    if (!hasValidOtaSession())
-    {
-        sendOtaLoginPage(std::string(), std::string(), 200);
+        sendAdminSignIn(false);
         return;
     }
     sendOtaUploadPage(std::string(), std::string(), 200);
@@ -860,9 +827,13 @@ void SettingsWebServer::handleOtaPage()
 
 void SettingsWebServer::handleOtaSetup()
 {
+    const bool boardsesh = server_.arg("next") == "boardsesh";
     if (otaAuth_.configured())
     {
-        redirectToOta();
+        // No session cookie is issued unless this request has authenticated.
+        server_.sendHeader("Cache-Control", "no-store");
+        server_.sendHeader("Location", boardsesh ? "/boardsesh" : "/ota");
+        server_.send(303, "text/plain", "");
         return;
     }
     const std::string setupToken = server_.hasArg("setupToken")
@@ -876,7 +847,7 @@ void SettingsWebServer::handleOtaSetup()
         sendOtaSetupPage(
             "Invalid or expired initial setup.",
             "Ungültige oder abgelaufene Ersteinrichtung.",
-            403);
+            403, boardsesh);
         return;
     }
     if (!server_.hasArg("password") || !server_.hasArg("confirmation"))
@@ -884,7 +855,7 @@ void SettingsWebServer::handleOtaSetup()
         sendOtaSetupPage(
             "Please fill in both password fields.",
             "Bitte beide Passwortfelder ausfüllen.",
-            400);
+            400, boardsesh);
         return;
     }
 
@@ -895,14 +866,14 @@ void SettingsWebServer::handleOtaSetup()
         sendOtaSetupPage(
             "The passwords do not match.",
             "Die Passwörter stimmen nicht überein.",
-            400);
+            400, boardsesh);
         return;
     }
 
     std::string error;
     if (!otaAuth_.setPassword(password, error))
     {
-        sendOtaSetupPage(englishOtaAuthError(error), error, 400);
+        sendOtaSetupPage(englishOtaAuthError(error), error, 400, boardsesh);
         return;
     }
 
@@ -910,14 +881,15 @@ void SettingsWebServer::handleOtaSetup()
     otaSetupToken_.clear();
     beginOtaSession();
     appLogLine("[OTA] Initial password saved to NVS");
-    redirectToOta();
+    sendSignInSuccess(boardsesh);
 }
 
 void SettingsWebServer::handleOtaLogin()
 {
+    const bool boardsesh = server_.arg("next") == "boardsesh";
     if (!otaAuth_.configured())
     {
-        sendOtaSetupPage(std::string(), std::string(), 200);
+        sendOtaSetupPage(std::string(), std::string(), 200, boardsesh);
         return;
     }
 
@@ -928,23 +900,24 @@ void SettingsWebServer::handleOtaLogin()
     {
         appLogLine("[OTA] Rejected login attempt");
         delay(350);
-        sendOtaLoginPage("Incorrect password.", "Falsches Passwort.", 401);
+        sendOtaLoginPage("Incorrect password.", "Falsches Passwort.", 401, boardsesh);
         return;
     }
 
     beginOtaSession();
     appLogLine("[OTA] Login successful");
-    redirectToOta();
+    sendSignInSuccess(boardsesh);
 }
 
 void SettingsWebServer::handleOtaLogout()
 {
     if (hasValidOtaSession(false))
-        clearOtaSession();
+        otaSession_.clear();
     server_.sendHeader(
         "Set-Cookie",
-        "ota_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
-    server_.sendHeader("Location", "/ota");
+        WebSession::clearCookieHeader());
+    server_.sendHeader("Cache-Control", "no-store");
+    server_.sendHeader("Location", server_.arg("next") == "boardsesh" ? "/boardsesh" : "/ota");
     server_.send(303, "text/plain", "");
 }
 
@@ -1122,7 +1095,8 @@ void SettingsWebServer::handleOtaUploadComplete()
 void SettingsWebServer::sendOtaSetupPage(
     const std::string &englishMessage,
     const std::string &germanMessage,
-    int statusCode)
+    int statusCode,
+    bool boardsesh)
 {
     if (otaSetupToken_.empty())
         otaSetupToken_ = randomHexToken();
@@ -1142,7 +1116,9 @@ void SettingsWebServer::sendOtaSetupPage(
             bilingualText(englishMessage, germanMessage) + "</p>";
     }
     content +=
-        "<form method=\"post\" action=\"/ota/setup\">"
+        "<form method=\"post\" action=\"/ota/setup\">";
+    if (boardsesh) content += "<input type=\"hidden\" name=\"next\" value=\"boardsesh\">";
+    content +=
         "<input type=\"hidden\" name=\"setupToken\" value=\"" +
         otaSetupToken_ + "\">"
         "<label>" + bilingualText("New password", "Neues Passwort") +
@@ -1168,17 +1144,19 @@ void SettingsWebServer::sendOtaSetupPage(
 void SettingsWebServer::sendOtaLoginPage(
     const std::string &englishMessage,
     const std::string &germanMessage,
-    int statusCode)
+    int statusCode,
+    bool boardsesh)
 {
     std::string content = "<section><h2>" +
-        bilingualText("Sign in", "Anmelden") + "</h2>";
+        (boardsesh ? bilingualText("Sign in to BoardSesh settings", "Bei den BoardSesh-Einstellungen anmelden") : bilingualText("Sign in", "Anmelden")) + "</h2>";
     if (!englishMessage.empty() || !germanMessage.empty())
     {
         content += "<p class=\"message error\">" +
             bilingualText(englishMessage, germanMessage) + "</p>";
     }
+    content += "<form method=\"post\" action=\"/ota/login\">";
+    if (boardsesh) content += "<input type=\"hidden\" name=\"next\" value=\"boardsesh\">";
     content +=
-        "<form method=\"post\" action=\"/ota/login\">"
         "<label>" + bilingualText("OTA password", "OTA-Passwort") +
         "<input type=\"password\" name=\"password\" maxlength=\"64\" autocomplete=\"current-password\" required autofocus></label>"
         "<button type=\"submit\">" + bilingualText("Sign in", "Anmelden") +
@@ -1189,7 +1167,25 @@ void SettingsWebServer::sendOtaLoginPage(
         "</p></section><p><a href=\"/\">" +
         bilingualText("Back to settings", "Zurück zu den Einstellungen") +
         "</a></p>";
-    sendOtaHtml("OTA Sign-in", "OTA-Anmeldung", content, statusCode);
+    sendOtaHtml(boardsesh ? "BoardSesh" : "OTA Sign-in", boardsesh ? "BoardSesh" : "OTA-Anmeldung", content, statusCode);
+}
+
+void SettingsWebServer::sendAdminSignIn(bool boardsesh)
+{
+    if (!otaAuth_.configured())
+    {
+        sendOtaSetupPage("", "", 200, boardsesh);
+        return;
+    }
+    if (server_.arg("signin") == "1")
+    {
+        sendOtaLoginPage(
+            "The browser session could not be established. Please allow cookies for this address and sign in again.",
+            "Die Browser-Sitzung konnte nicht aufgebaut werden. Bitte erlaube Cookies für diese Adresse und melde dich erneut an.",
+            401, boardsesh);
+        return;
+    }
+    sendOtaLoginPage("", "", 200, boardsesh);
 }
 
 void SettingsWebServer::sendOtaUploadPage(
@@ -1288,59 +1284,49 @@ void SettingsWebServer::sendOtaHtml(
     server_.sendHeader(
         "Content-Security-Policy",
         "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
-    server_.send(statusCode, "text/html; charset=utf-8", page.c_str());
+    // Avoid making an additional full-sized Arduino String copy of the HTML.
+    server_.send_P(statusCode, "text/html; charset=utf-8", page.c_str(), page.size());
 }
 
 void SettingsWebServer::beginOtaSession()
 {
-    otaSessionToken_ = randomHexToken();
-    otaSessionLastSeenMs_ = static_cast<uint32_t>(millis());
+    otaSession_.start(randomHexToken(), static_cast<uint32_t>(millis()));
 }
 
-void SettingsWebServer::clearOtaSession()
+bool SettingsWebServer::hasValidOtaSession(bool refresh, bool diagnose)
 {
-    std::fill(
-        otaSessionToken_.begin(),
-        otaSessionToken_.end(),
-        '\0');
-    otaSessionToken_.clear();
-    otaSessionLastSeenMs_ = 0;
-}
-
-bool SettingsWebServer::hasValidOtaSession(bool refresh)
-{
-    if (otaSessionToken_.empty())
+    if (!otaAuth_.configured())
         return false;
-    const uint32_t now = static_cast<uint32_t>(millis());
-    if (now - otaSessionLastSeenMs_ >= OTA_SESSION_TIMEOUT_MS)
-    {
-        clearOtaSession();
-        return false;
-    }
-
     const String cookieHeader = server_.header("Cookie");
-    const std::string supplied = cookieValue(
+    const SessionState state = otaSession_.check(
         std::string(cookieHeader.c_str(), cookieHeader.length()),
-        "ota_session");
-    if (!constantTimeEquals(supplied, otaSessionToken_))
-        return false;
-    if (refresh)
-        otaSessionLastSeenMs_ = now;
-    return true;
+        static_cast<uint32_t>(millis()), refresh);
+    if (diagnose)
+    {
+        switch (state)
+        {
+        case SessionState::Valid: appLogLine("[OTA] Browser session established"); break;
+        case SessionState::Missing: appLogLine("[OTA] Browser did not return the session cookie"); break;
+        case SessionState::Mismatch: appLogLine("[OTA] Browser session cookie did not match"); break;
+        case SessionState::Expired: appLogLine("[OTA] Browser session expired"); break;
+        case SessionState::NotStarted: appLogLine("[OTA] No active browser session"); break;
+        }
+    }
+    return state == SessionState::Valid;
 }
 
-void SettingsWebServer::redirectToOta()
+void SettingsWebServer::sendSignInSuccess(bool boardsesh)
 {
-    if (!otaSessionToken_.empty())
-    {
-        const std::string cookie =
-            "ota_session=" + otaSessionToken_ +
-            "; Path=/; HttpOnly; SameSite=Strict";
-        server_.sendHeader("Set-Cookie", cookie.c_str());
-    }
+    // Deliver the new cookie in a complete, small same-origin page, and
+    // navigate afterwards. The destination checks the cookie as usual.
+    const std::string cookie = otaSession_.setCookieHeader();
+    server_.sendHeader("Set-Cookie", cookie.c_str(), true);
     server_.sendHeader("Cache-Control", "no-store");
-    server_.sendHeader("Location", "/ota");
-    server_.send(303, "text/plain", "");
+    const char *destination = boardsesh ? "/boardsesh?signin=1" : "/ota?signin=1";
+    const std::string page = std::string("<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url=") +
+        destination + "\"><title>Sign-in</title></head><body><p>Signed in / Angemeldet</p><a href=\"" +
+        destination + "\">Continue / Weiter</a></body></html>";
+    server_.send_P(200, "text/html; charset=utf-8", page.c_str(), page.size());
 }
 
 void SettingsWebServer::sendResult(

@@ -10,6 +10,7 @@
 #include "live_log.h"
 #include "ota_auth.h"
 #include "runtime_settings.h"
+#include "web_session.h"
 
 class SettingsWebServer
 {
@@ -55,11 +56,13 @@ private:
     void sendOtaSetupPage(
         const std::string &englishMessage,
         const std::string &germanMessage,
-        int statusCode);
+        int statusCode,
+        bool boardsesh = false);
     void sendOtaLoginPage(
         const std::string &englishMessage,
         const std::string &germanMessage,
-        int statusCode);
+        int statusCode,
+        bool boardsesh = false);
     void sendOtaUploadPage(
         const std::string &englishMessage,
         const std::string &germanMessage,
@@ -76,9 +79,9 @@ private:
         const std::string &content,
         int statusCode);
     void beginOtaSession();
-    void clearOtaSession();
-    bool hasValidOtaSession(bool refresh = true);
-    void redirectToOta();
+    bool hasValidOtaSession(bool refresh = true, bool diagnose = false);
+    void sendSignInSuccess(bool boardsesh);
+    void sendAdminSignIn(bool boardsesh);
     void sendResult(bool success, const std::string &message);
 
     bool parseUnsignedArg(
@@ -102,8 +105,7 @@ private:
     AllOffHandler allOff_;
     OtaAuthStore otaAuth_;
     std::string otaSetupToken_;
-    std::string otaSessionToken_;
-    uint32_t otaSessionLastSeenMs_;
+    WebSession otaSession_;
     bool otaUploadAuthorized_;
     bool otaUploadStarted_;
     bool otaUploadSucceeded_;

@@ -8,6 +8,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
 #include <esp_event.h>
 
 struct BoardSeshBoard
@@ -45,6 +46,7 @@ private:
     static void taskEntry(void *context);
     static void socketEvent(void *context, esp_event_base_t, int32_t event, void *data);
     void task();
+    bool startWorkerLocked();
     bool runConnection(const Config &config, uint32_t generation,
                        uint32_t &lastSeq, std::string &notBefore);
     void setStatus(uint32_t generation, const char *status);
@@ -53,6 +55,7 @@ private:
 
     SemaphoreHandle_t mutex_ = nullptr;
     QueueHandle_t events_ = nullptr;
+    TaskHandle_t workerTask_ = nullptr;
     Config config_;
     uint32_t generation_ = 1;
     uint8_t rows_ = 0;
