@@ -21,8 +21,8 @@ that every unrelated LED remains dark.
 ## Supported behavior
 
 - MoonBoard Mini and MoonBoard Standard layouts.
-- Nordic UART BLE service with the same UUIDs and `MoonBoard` device name as
-  the ESP32 source project.
+- Nordic UART BLE service with the same UUIDs as the ESP32 source project and
+  a stable, per-device `MoonBoard#<serial>` Bluetooth name.
 - MoonBoard v1 and v2 problem messages.
 - Start, hand, foot, finish, left, right, and match-hold colors.
 - The app's `~D` option for an additional dim light above each hold. Route
@@ -65,6 +65,30 @@ Switching between Mini and Standard still requires a rebuild because the BLE
 protocol's logical LED count is compiled for the selected board. Saved settings
 for the other layout are ignored automatically.
 
+### Bluetooth identity and BoardSesh
+
+From firmware `1.5.0`, each bridge advertises a name such as
+`MoonBoard#A1B2C3D4E5F6`. The twelve uppercase hexadecimal characters after `#`
+encode all six bytes of the factory-programmed ESP32 base MAC address, including
+leading zeros. This is a one-to-one encoding, with no truncated bytes or hash.
+Espressif assigns these addresses per chip; the identifier stays the same across
+restarts, OTA updates, NVS resets, and changing between Mini and Standard. Replacing
+the ESP32 changes the identifier. It is a device identifier, not an authentication
+secret or proof of ownership.
+
+The Nordic UART service UUID stays in the primary advertisement; the complete
+name is in the active scan response so neither is truncated by the 31-byte BLE
+advertising limit. The name and device ID are shown on the settings page, in the
+startup log, and as `bleName` and `deviceSerial` strings in `/api/config`.
+
+BoardSesh can parse the suffix after `#` as the controller serial. After updating,
+open the existing saved board in BoardSesh and connect to the renamed bridge once
+to associate this serial with it. An older entry may only remember the phone's
+Bluetooth device ID; this new association links the hardware serial to the saved
+board. BoardSesh's database board UUID and the phone's peripheral ID are separate
+identifiers and are not transmitted as this serial. Existing LED settings and the
+OTA password remain compatible with this update.
+
 ### Web setup and persistent settings
 
 After flashing, connect Ethernet/PoE and read the DHCP address from the serial
@@ -103,7 +127,7 @@ automatic scrolling.
 
 All web pages use English by default. The flag button in the upper-right corner
 switches between English and German, and the choice is retained in the
-browser's local storage. The footer shows firmware version `1.4.1` and the
+browser's local storage. The footer shows firmware version `1.5.0` and the
 compile timestamp. The same information is available from `/api/config` and in
 the startup log, so the running version can be checked after an OTA restart.
 
@@ -266,7 +290,7 @@ frames (red, green, and blue), instead of one HTTP request per LED.
 6. Connect Ethernet/PoE. The 115200-baud serial monitor is optional and useful
    for discovering the initial DHCP address or diagnosing startup problems.
 7. Open `http://<olimex-ip>/`, configure WLED, and calibrate the mapping.
-8. Connect the MoonBoard app to the BLE device named `MoonBoard`.
+8. Connect the MoonBoard app to the BLE device named `MoonBoard#<serial>`.
 
 After the initial USB installation, later application-firmware versions can
 be installed through `http://<olimex-ip>/ota` without reconnecting USB.

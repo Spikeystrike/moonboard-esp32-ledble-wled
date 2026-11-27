@@ -8,6 +8,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
+#include "ble_identity.h"
+
 class BLECharacteristic;
 class BLEServer;
 class MoonboardBleCharacteristicCallbacks;
@@ -27,6 +29,7 @@ public:
     MoonboardBleServer();
 
     bool begin(const char *localName);
+    const BleDeviceIdentity &identity() const;
     bool connected() const;
     int available() const;
     int read();
@@ -46,6 +49,7 @@ private:
     size_t receiveSize_;
     bool receiveOverflow_;
     MoonboardBleReceiveStats receiveStats_;
+    BleDeviceIdentity identity_;
 
     friend class MoonboardBleCharacteristicCallbacks;
     friend class MoonboardBleServerCallbacks;

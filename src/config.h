@@ -106,6 +106,7 @@ const uint16_t WLED_WAKE_DELAY_MS = 100;
 // route replaces the pending retry, so stale routes are never queued up.
 const uint16_t WLED_RETRY_DELAY_MS = 1000;
 
+// Prefix only: the firmware appends '#' and all 12 factory MAC hex digits.
 const char BLE_NAME[] = "MoonBoard";
 
 // Firmware defaults used until the web interface saves runtime settings to

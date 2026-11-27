@@ -33,6 +33,7 @@ button{background:#175cd3;color:white;border:0;cursor:pointer}button.secondary{b
 textarea{min-height:105px;font-family:monospace;font-weight:400}.hint{color:#536273;font-size:.9rem}
 .language{font-size:1.45rem;line-height:1;background:#fff;color:#17202a;border:1px solid #b8c2cc;padding:7px 9px;box-shadow:0 1px 4px #0001}footer{margin:22px 0 6px;text-align:center;color:#536273;font-size:.85rem}
 </style></head><body><div class="header"><div><h1>MoonBoard Bridge</h1><div id="summary"></div></div><button id="languageToggle" class="language" type="button" aria-label="Switch language"></button></div>
+<p class="hint"><span data-en="Bluetooth name" data-de="Bluetooth-Name">Bluetooth name</span>: <span id="bleName">—</span><br><span data-en="Device ID" data-de="Gerätekennung">Device ID</span>: <span id="deviceSerial">—</span></p>
 <p><a href="/logs"><span data-en="Open live log" data-de="Live-Log öffnen">Open live log</span></a> · <a href="/ota"><span data-en="Update firmware" data-de="Firmware aktualisieren">Update firmware</span></a></p>
 <section><h2><span data-en="Settings" data-de="Einstellungen">Settings</span></h2><form id="settings"><div class="grid">
 <label><span data-en="WLED address" data-de="WLED-Adresse">WLED address</span><input id="host" required maxlength="63"></label>
@@ -64,7 +65,7 @@ const LANGUAGE_KEY='moonboardLanguage';let language=localStorage.getItem(LANGUAG
 const $=id=>document.getElementById(id);
 const tr=(en,de)=>language==='de'?de:en;
 function applyLanguage(){document.documentElement.lang=language;document.querySelectorAll('[data-en][data-de]').forEach(e=>e.textContent=e.dataset[language]);const b=$('languageToggle');b.textContent=language==='en'?'🇩🇪':'🇬🇧';b.title=language==='en'?'Auf Deutsch anzeigen':'Show in English';b.setAttribute('aria-label',b.title);if(cfg)renderSummary()}
-function renderSummary(){$('summary').textContent=`${cfg.board} · ${cfg.logicalLedCount} ${tr('MoonBoard positions','MoonBoard-Positionen')}`}
+function renderSummary(){$('summary').textContent=`${cfg.board} · ${cfg.logicalLedCount} ${tr('MoonBoard positions','MoonBoard-Positionen')}`;$('bleName').textContent=cfg.bleName;$('deviceSerial').textContent=cfg.deviceSerial}
 function status(en,de,error=false){$('status').textContent=tr(en,de);$('status').className='status '+(error?'error':'ok')}
 function colorHex(c){return '#'+[c.r,c.g,c.b].map(v=>v.toString(16).padStart(2,'0')).join('')}
 function columnName(column){let s='';for(let n=column+1;n>0;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s}
@@ -354,6 +355,7 @@ void SettingsWebServer::begin(
     LiveLogBuffer *liveLog,
     const char *boardName,
     uint8_t boardRows,
+    const BleDeviceIdentity &bleIdentity,
     ApplySettingsHandler applySettings,
     TestLedHandler testLed,
     AllOffHandler allOff)
@@ -362,6 +364,7 @@ void SettingsWebServer::begin(
     liveLog_ = liveLog;
     boardName_ = boardName;
     boardRows_ = boardRows;
+    bleIdentity_ = bleIdentity;
     applySettings_ = applySettings;
     testLed_ = testLed;
     allOff_ = allOff;
@@ -445,6 +448,9 @@ void SettingsWebServer::handleConfig()
         jsonEscape(FIRMWARE_VERSION) + "\"";
     json += ",\"firmwareBuild\":\"" +
         jsonEscape(FIRMWARE_BUILD_TIMESTAMP) + "\"";
+    json += ",\"deviceSerial\":\"" +
+        jsonEscape(bleIdentity_.serial.c_str()) + "\"";
+    json += ",\"bleName\":\"" + jsonEscape(bleIdentity_.name.c_str()) + "\"";
     json += ",\"boardRows\":" + std::to_string(boardRows_);
     json += ",\"logicalLedCount\":" +
         std::to_string(settings_->logicalMappingCount);

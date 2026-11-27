@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 
+#include "ble_identity.h"
 #include "live_log.h"
 #include "ota_auth.h"
 #include "runtime_settings.h"
@@ -25,6 +26,7 @@ public:
         LiveLogBuffer *liveLog,
         const char *boardName,
         uint8_t boardRows,
+        const BleDeviceIdentity &bleIdentity,
         ApplySettingsHandler applySettings,
         TestLedHandler testLed,
         AllOffHandler allOff);
@@ -88,6 +90,7 @@ private:
     LiveLogBuffer *liveLog_;
     const char *boardName_;
     uint8_t boardRows_;
+    BleDeviceIdentity bleIdentity_;
     ApplySettingsHandler applySettings_;
     TestLedHandler testLed_;
     AllOffHandler allOff_;

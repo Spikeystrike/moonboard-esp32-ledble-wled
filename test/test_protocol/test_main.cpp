@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ble_identity.h"
 #include "config.h"
 #include "led_mapping.h"
 #include "live_log.h"
@@ -36,6 +37,37 @@ RuntimeSettings validRuntimeSettings()
     settings.kickerLedIds[1] = 3;
     settings.kickerLedIds[2] = 9;
     return settings;
+}
+
+void test_ble_identity_preserves_all_mac_bytes_and_leading_zeros()
+{
+    const uint8_t mac[6] = {0x00, 0x01, 0x02, 0x0A, 0xBE, 0xFF};
+    const BleDeviceIdentity identity = makeBleDeviceIdentity("MoonBoard", mac);
+    TEST_ASSERT_EQUAL_STRING("0001020ABEFF", identity.serial.c_str());
+    TEST_ASSERT_EQUAL_STRING("MoonBoard#0001020ABEFF", identity.name.c_str());
+    TEST_ASSERT_EQUAL_UINT32(12, identity.serial.size());
+    // Two bytes of AD overhead; the full name fits a 31-byte scan response.
+    TEST_ASSERT_TRUE(identity.name.size() + 2 <= 31);
+}
+
+void test_ble_identity_changes_when_any_factory_mac_byte_changes()
+{
+    const uint8_t mac[6] = {0xA0, 0xB1, 0xC2, 0xD3, 0xE4, 0xF5};
+    const BleDeviceIdentity original = makeBleDeviceIdentity("MoonBoard", mac);
+    const BleDeviceIdentity repeated = makeBleDeviceIdentity("MoonBoard", mac);
+    TEST_ASSERT_EQUAL_STRING(original.serial.c_str(), repeated.serial.c_str());
+    TEST_ASSERT_EQUAL_STRING(original.name.c_str(), repeated.name.c_str());
+    for (size_t index = 0; index < 6; ++index)
+    {
+        uint8_t changed[6];
+        std::memcpy(changed, mac, sizeof(mac));
+        changed[index] ^= 0x80;
+        const BleDeviceIdentity other = makeBleDeviceIdentity("MoonBoard", changed);
+        TEST_ASSERT_TRUE(other.serial != original.serial);
+        TEST_ASSERT_TRUE(other.name != original.name);
+    }
+    const BleDeviceIdentity renamed = makeBleDeviceIdentity("Other", mac);
+    TEST_ASSERT_EQUAL_STRING(original.serial.c_str(), renamed.serial.c_str());
 }
 
 void test_parser_emits_configuration_and_problem()
@@ -494,6 +526,8 @@ void test_live_log_is_bounded_and_recovers_after_device_restart()
 int main(int argc, char **argv)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_ble_identity_preserves_all_mac_bytes_and_leading_zeros);
+    RUN_TEST(test_ble_identity_changes_when_any_factory_mac_byte_changes);
     RUN_TEST(test_parser_emits_configuration_and_problem);
     RUN_TEST(test_parser_accepts_compact_additional_led_prefix);
     RUN_TEST(test_parser_keeps_compact_prefix_across_ble_fragments);

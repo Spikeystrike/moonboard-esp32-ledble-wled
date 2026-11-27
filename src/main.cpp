@@ -586,9 +586,13 @@ void setup()
             "or invalid WLED IDs");
     }
 
-    appLogLine("[BLE] Starting Nordic UART service as MoonBoard");
     if (!bleSerial.begin(BLE_NAME))
         appLogLine("[BLE] Initialization failed");
+    else
+        appLogPrintf(
+            "[BLE] Nordic UART service as %s; device ID %s\n",
+            bleSerial.identity().name.c_str(),
+            bleSerial.identity().serial.c_str());
 
     lastEthernetReady = initializeEthernet();
     settingsWebServer.begin(
@@ -596,6 +600,7 @@ void setup()
         &appLogBuffer(),
         BOARD_NAME,
         BOARD_ROWS,
+        bleSerial.identity(),
         saveAndApplyRuntimeSettings,
         showCalibrationLed,
         resetLights);

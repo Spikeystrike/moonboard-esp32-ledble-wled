@@ -4,6 +4,7 @@
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
+#include <esp_mac.h>
 
 namespace
 {
@@ -73,11 +74,21 @@ bool MoonboardBleServer::begin(const char *localName)
     if (localName == nullptr || localName[0] == '\0')
         return false;
 
+    uint8_t factoryMac[6];
+    if (esp_efuse_mac_get_default(factoryMac) != ESP_OK)
+        return false;
+    identity_ = makeBleDeviceIdentity(localName, factoryMac);
+    // A complete name AD structure needs two additional bytes. Keep it
+    // inside the 31-byte legacy scan response rather than advertising a
+    // shortened serial that could identify a different controller.
+    if (identity_.name.size() > 29)
+        return false;
+
     receiveMutex_ = xSemaphoreCreateMutex();
     if (receiveMutex_ == nullptr)
         return false;
 
-    BLEDevice::init(localName);
+    BLEDevice::init(identity_.name);
     if (BLEDevice::setMTU(PREFERRED_MTU) != ESP_OK)
         return false;
     server_ = BLEDevice::createServer();
@@ -107,9 +118,25 @@ bool MoonboardBleServer::begin(const char *localName)
 
     service->start();
     BLEAdvertising *advertising = server_->getAdvertising();
-    advertising->addServiceUUID(service->getUUID());
+    // The 128-bit service plus flags and the full 22-byte MoonBoard#serial
+    // name do not fit in one legacy advertisement. Advertise the service in
+    // the primary packet and the complete name in the active scan response.
+    BLEAdvertisementData advertisementData;
+    advertisementData.setFlags(
+        ESP_BLE_ADV_FLAG_GEN_DISC | ESP_BLE_ADV_FLAG_BREDR_NOT_SPT);
+    advertisementData.setCompleteServices(service->getUUID());
+    advertising->setAdvertisementData(advertisementData);
+    BLEAdvertisementData scanResponseData;
+    scanResponseData.setName(identity_.name);
+    advertising->setScanResponseData(scanResponseData);
+    advertising->setScanResponse(true);
     advertising->start();
     return true;
+}
+
+const BleDeviceIdentity &MoonboardBleServer::identity() const
+{
+    return identity_;
 }
 
 bool MoonboardBleServer::connected() const
