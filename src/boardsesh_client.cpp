@@ -21,7 +21,6 @@ extern const char boardseshRoots[] asm("_binary_certs_boardsesh_roots_pem_start"
 
 namespace
 {
-constexpr size_t MAX_MESSAGE = 16384;
 constexpr size_t MAX_QUEUED_BYTES = 24576;
 constexpr size_t MAX_KEY = 256;
 constexpr int MAX_BOARDS = 64;
@@ -32,7 +31,13 @@ constexpr char RULES_QUERY[] = "query Rules($layout:Int!,$size:Int!,$sets:String
 
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 Json object() { return Json(cJSON_CreateObject(), cJSON_Delete); }
-Json parse(const std::string &s) { return Json(cJSON_ParseWithLengthOpts(s.c_str(), s.size() + 1, nullptr, true), cJSON_Delete); }
+Json parse(const std::string &s, size_t *errorOffset = nullptr)
+{
+    const char *end = nullptr;
+    Json result(cJSON_ParseWithLengthOpts(s.c_str(), s.size() + 1, errorOffset ? &end : nullptr, true), cJSON_Delete);
+    if (errorOffset) *errorOffset = end ? static_cast<size_t>(end - s.c_str()) : 0;
+    return result;
+}
 cJSON *field(const cJSON *o, const char *key) { return cJSON_GetObjectItemCaseSensitive(o, key); }
 std::string str(const cJSON *o, const char *key)
 {
@@ -359,7 +364,8 @@ void BoardSeshClient::drainEvents()
 {
     SocketEvent *event = nullptr;
     while (xQueueReceive(events_, &event, 0) == pdTRUE) delete event;
-    receiveFrame_.clear();
+    frameAssembler_.reset();
+    unfinishedFrameAt_ = 0;
     queuedBytes_ = 0;
     receiveFailed_ = false;
 }
@@ -367,26 +373,32 @@ void BoardSeshClient::drainEvents()
 void BoardSeshClient::socketEvent(void *context, esp_event_base_t, int32_t code, void *data)
 {
     auto &self = *static_cast<BoardSeshClient *>(context);
+    if (self.receiveFailed_) return;
+    std::string completed;
     if (code == WEBSOCKET_EVENT_DATA)
     {
         const auto *part = static_cast<esp_websocket_event_data_t *>(data);
         if (!part || (part->op_code != 0x1 && part->op_code != 0x0)) return;
-        if (part->payload_offset == 0) self.receiveFrame_.clear();
-        if (part->payload_len < 0 || static_cast<size_t>(part->payload_len) > MAX_MESSAGE ||
-            part->payload_offset < 0 || part->data_len < 0 ||
-            static_cast<size_t>(part->payload_offset) != self.receiveFrame_.size() ||
-            part->data_len > part->payload_len - part->payload_offset ||
-            (!part->data_ptr && part->data_len))
+        const auto result = self.frameAssembler_.append(part->op_code, part->payload_len,
+            part->payload_offset, part->data_ptr, part->data_len, completed);
+        if (result == BoardSeshFrameResult::Pending)
         {
-            self.receiveFailed_ = true;
+            if (part->data_len > 0) self.unfinishedFrameAt_ = static_cast<uint32_t>(millis());
             return;
         }
-        if (part->data_len) self.receiveFrame_.append(part->data_ptr, part->data_len);
-        if (self.receiveFrame_.size() != static_cast<size_t>(part->payload_len)) return;
+        if (result != BoardSeshFrameResult::Complete)
+        {
+            self.receiveFailed_ = true;
+            appLogPrintf("[BOARDSESH] %s frame (opcode %u, frame %d, offset %d, chunk %d)\n",
+                result == BoardSeshFrameResult::TooLarge ? "Oversized" : "Invalid",
+                static_cast<unsigned>(part->op_code), part->payload_len, part->payload_offset, part->data_len);
+            return;
+        }
+        self.unfinishedFrameAt_ = 0;
     }
     auto *event = new (std::nothrow) SocketEvent{code, {}};
     if (!event) { self.receiveFailed_ = true; return; }
-    if (code == WEBSOCKET_EVENT_DATA) event->text.swap(self.receiveFrame_);
+    if (code == WEBSOCKET_EVENT_DATA) event->text.swap(completed);
     const size_t bytes = event->text.size();
     if (self.queuedBytes_.fetch_add(bytes) + bytes > MAX_QUEUED_BYTES)
     {
@@ -559,6 +571,9 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
         if (activeGeneration != generation || !networkReady()) break;
         if (receiveFailed_) { failure = "WebSocket receive limit reached; retrying"; break; }
         const uint32_t now = millis();
+        const uint32_t unfinished = unfinishedFrameAt_;
+        if (unfinished && now - unfinished > 10000)
+        { failure = "Incomplete WebSocket message timed out"; break; }
         if (!listening && static_cast<int32_t>(now - deadline) >= 0)
         { failure = "BoardSesh connection or board list timed out"; break; }
         if (!pendingId.empty() && static_cast<int32_t>(now - pendingDeadline) >= 0)
@@ -591,8 +606,32 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
             continue;
         }
         if (event->code != WEBSOCKET_EVENT_DATA) break;
-        Json message = parse(event->text);
-        if (!message) { failure = "Invalid WebSocket message; retrying"; break; }
+        const size_t receivedBytes = event->text.size();
+        const bool historyMessage = boardseshKeepNewestHistoryEntry(event->text);
+        if (historyMessage && event->text.size() < receivedBytes)
+        {
+            // Release the original large allocation before cJSON allocates.
+            std::string compact(event->text);
+            event->text.swap(compact);
+            appLogPrintf("[BOARDSESH] History reduced from %u to %u bytes\n",
+                static_cast<unsigned>(receivedBytes), static_cast<unsigned>(event->text.size()));
+        }
+        size_t errorOffset = 0;
+        Json message = parse(event->text, &errorOffset);
+        if (!message)
+        {
+            appLogPrintf("[BOARDSESH] JSON parse failed at %u/%u bytes; heap %u bytes, largest block %u bytes\n",
+                static_cast<unsigned>(errorOffset), static_cast<unsigned>(event->text.size()),
+                static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+            if (historyMessage && listening)
+            {
+                appLogLine("[BOARDSESH] History unavailable; live routes remain active");
+                continue;
+            }
+            failure = "Invalid WebSocket message; retrying";
+            break;
+        }
+        std::string().swap(event->text);
         const std::string type = str(message.get(), "type"), id = str(message.get(), "id");
         const cJSON *payload = field(message.get(), "payload");
         if (type == "ping")
@@ -617,6 +656,7 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
         {
             if (id == "boards") { failure = "Board list unavailable; check controller API key"; break; }
             if (id == "wall") { failure = "Board feed unavailable; check board access"; break; }
+            if (id == "history") appLogLine("[BOARDSESH] History unavailable; live routes remain active");
             if (!pendingId.empty() && id == pendingId)
             {
                 pendingId.clear();
@@ -667,13 +707,14 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
                 break;
             }
             if (!selected.id) { failure = "Selected board missing or incompatible with firmware layout"; break; }
-            if (notBefore.empty()) notBefore = utcTime(time(nullptr));
+            const bool reconnect = !notBefore.empty();
+            if (!reconnect) notBefore = utcTime(time(nullptr));
             if (!sendOperation(socket, "wall", WALL_QUERY, boardVariables(selected))) break;
             listening = true;
             failure = "Disconnected; retrying";
-            // Query only metadata, then fetch the rules and frames for the newest
-            // relevant climb. This bounds the initial history response on ESP32.
-            if (!sendOperation(socket, "history", HISTORY_QUERY, boardVariables(selected))) break;
+            // Only recover missed routes after reconnecting. Old history is
+            // intentionally ignored when this controller mode first starts.
+            if (reconnect && !sendOperation(socket, "history", HISTORY_QUERY, boardVariables(selected))) break;
             setStatus(generation, "Listening for BoardSesh routes");
         }
         else if (id == "wall" && listening)

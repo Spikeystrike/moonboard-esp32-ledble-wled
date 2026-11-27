@@ -146,7 +146,9 @@ When network control is enabled:
   switch all LEDs off. Disconnecting a BoardSesh phone alone does not clear the
   last climb. After reconnecting, the bridge can recover recent selections made
   within the last minute during the current network-mode run; it does not
-  relight older history after a restart or configuration change.
+  relight older history after a restart or configuration change. The initial
+  connection follows live routes immediately. On reconnect, only the newest
+  entry of the recent history is parsed to keep TLS and BLE memory use bounded.
 
 The Olimex needs internet access and network time for TLS certificate
 verification. The embedded certificate file contains public trust roots. The
@@ -194,7 +196,7 @@ automatic scrolling.
 
 All web pages use English by default. The flag button in the upper-right corner
 switches between English and German, and the choice is retained in the
-browser's local storage. The footer shows firmware version `1.7.0` and the
+browser's local storage. The footer shows firmware version `1.7.1` and the
 compile timestamp. The same information is available from `/api/config` and in
 the startup log, so the running version can be checked after an OTA restart.
 

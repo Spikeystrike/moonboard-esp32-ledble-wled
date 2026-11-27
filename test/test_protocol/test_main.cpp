@@ -108,6 +108,64 @@ void test_boardsesh_frames_map_row_major_ids_to_moonboard_snake()
     TEST_ASSERT_EQUAL_STRING("S0,P35,E197", problem.c_str());
 }
 
+void test_boardsesh_websocket_assembles_sdk_chunks_and_continuation_frames()
+{
+    using Result = BoardSeshFrameResult;
+    BoardSeshFrameAssembler assembler;
+    std::string completed;
+    const std::string text = R"JSON({"type":"next","payload":{"text":"escaped \" and } [","data":[1,2]}})JSON";
+    const int firstFrame = 25, firstChunk = 9;
+    const int secondFrame = static_cast<int>(text.size()) - firstFrame;
+    TEST_ASSERT_TRUE(assembler.append(1, firstFrame, 0, text.data(), firstChunk, completed) == Result::Pending);
+    TEST_ASSERT_TRUE(assembler.append(1, firstFrame, firstChunk, text.data() + firstChunk, firstFrame - firstChunk, completed) == Result::Pending);
+    TEST_ASSERT_TRUE(assembler.append(9, 0, 0, nullptr, 0, completed) == Result::Pending); // interleaved ping
+    TEST_ASSERT_TRUE(assembler.append(0, secondFrame, 0, nullptr, 0, completed) == Result::Pending);
+    TEST_ASSERT_TRUE(assembler.append(0, secondFrame, 0, text.data() + firstFrame, 7, completed) == Result::Pending);
+    TEST_ASSERT_TRUE(assembler.append(0, secondFrame, 7, text.data() + firstFrame + 7, secondFrame - 7, completed) == Result::Complete);
+    TEST_ASSERT_EQUAL_STRING(text.c_str(), completed.c_str());
+    const std::string next = "{\"type\":\"complete\",\"id\":\"history\"}";
+    TEST_ASSERT_TRUE(assembler.append(1, next.size(), 0, next.data(), next.size(), completed) == Result::Complete);
+    TEST_ASSERT_EQUAL_STRING(next.c_str(), completed.c_str());
+}
+
+void test_boardsesh_websocket_ignores_empty_callbacks_and_checks_frame_boundaries()
+{
+    using Result = BoardSeshFrameResult;
+    BoardSeshFrameAssembler assembler;
+    std::string completed;
+    TEST_ASSERT_TRUE(assembler.append(1, 0, 0, nullptr, 0, completed) == Result::Pending);
+    const std::string text = " {\"type\":\"ping\"} \r\n";
+    TEST_ASSERT_TRUE(assembler.append(1, text.size(), 0, text.data(), 4, completed) == Result::Pending);
+    TEST_ASSERT_TRUE(assembler.append(1, text.size(), 4, text.data() + 4, 0, completed) == Result::Pending);
+    TEST_ASSERT_TRUE(assembler.append(1, text.size(), 4, text.data() + 4, text.size() - 4, completed) == Result::Complete);
+    TEST_ASSERT_EQUAL_STRING(text.c_str(), completed.c_str());
+    assembler.reset();
+    TEST_ASSERT_TRUE(assembler.append(1, BoardSeshFrameAssembler::MAX_MESSAGE + 1, 0, "{", 1, completed) == Result::TooLarge);
+    assembler.reset();
+    TEST_ASSERT_TRUE(assembler.append(1, 8, 0, "{\"a\":[]}", 8, completed) == Result::Complete);
+    TEST_ASSERT_TRUE(assembler.append(1, 3, 0, "{]}", 3, completed) == Result::Invalid);
+}
+
+void test_boardsesh_history_keeps_newest_entry_without_copying_all_routes()
+{
+    const std::string prefix = R"JSON({"type":"next","id":"history","payload":{"data":{"boardRecentClimbs":[)JSON";
+    const std::string first = R"JSON({"climbUuid":"first","seq":100,"note":"escaped \" , ] }"})JSON";
+    const std::string suffix = R"JSON(]},"extensions":{"message":"keep me"}}})JSON";
+    std::string history = prefix + first;
+    for (int seq = 99; seq >= 51; --seq)
+        history += "," + std::string("{\"climbUuid\":\"older\",\"seq\":") + std::to_string(seq) + "}";
+    history += suffix;
+    TEST_ASSERT_TRUE(boardseshKeepNewestHistoryEntry(history));
+    TEST_ASSERT_EQUAL_STRING((prefix + first + suffix).c_str(), history.c_str());
+    std::string empty = prefix + suffix;
+    TEST_ASSERT_TRUE(boardseshKeepNewestHistoryEntry(empty));
+    TEST_ASSERT_EQUAL_STRING((prefix + suffix).c_str(), empty.c_str());
+    std::string live = R"JSON({"type":"next","id":"wall","payload":{"message":"\"boardRecentClimbs\":[1,2]"}})JSON";
+    const std::string original = live;
+    TEST_ASSERT_FALSE(boardseshKeepNewestHistoryEntry(live));
+    TEST_ASSERT_EQUAL_STRING(original.c_str(), live.c_str());
+}
+
 void test_boardsesh_frames_reject_unknown_roles_and_invalid_holds()
 {
     std::string problem;
@@ -661,6 +719,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_ble_identity_preserves_all_mac_bytes_and_leading_zeros);
     RUN_TEST(test_ble_identity_changes_when_any_factory_mac_byte_changes);
     RUN_TEST(test_boardsesh_frames_map_row_major_ids_to_moonboard_snake);
+    RUN_TEST(test_boardsesh_websocket_assembles_sdk_chunks_and_continuation_frames);
+    RUN_TEST(test_boardsesh_websocket_ignores_empty_callbacks_and_checks_frame_boundaries);
+    RUN_TEST(test_boardsesh_history_keeps_newest_entry_without_copying_all_routes);
     RUN_TEST(test_boardsesh_boot_mode_migrates_key_and_respects_explicit_choice);
     RUN_TEST(test_boardsesh_tls_defers_when_heap_is_fragmented_or_too_small);
     RUN_TEST(test_boardsesh_frames_reject_unknown_roles_and_invalid_holds);

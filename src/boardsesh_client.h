@@ -72,7 +72,8 @@ private:
     std::string status_ = "Disabled";
     bool haveRoute_ = false;
     BoardSeshRoute route_;
-    std::string receiveFrame_;
+    BoardSeshFrameAssembler frameAssembler_;
+    std::atomic<uint32_t> unfinishedFrameAt_{0};
     std::atomic<bool> receiveFailed_{false};
     std::atomic<size_t> queuedBytes_{0};
 };
