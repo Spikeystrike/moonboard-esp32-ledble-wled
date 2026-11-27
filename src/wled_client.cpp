@@ -179,10 +179,10 @@ bool WledClient::reset()
         const WledControllerConfig &controller = controllers_[index];
         if (controller.host == nullptr || controller.host[0] == '\0')
             return false;
-        const std::string payload = buildWledClearPayload(controller);
+        std::string payload = buildWledClearPayload(controller);
         if (payload.empty())
             return false;
-        frames.push_back({controller.host, payload});
+        frames.push_back({controller.host, std::move(payload)});
     }
     return enqueue(std::move(frames));
 }
@@ -203,7 +203,7 @@ bool WledClient::render(
         if (controller.host == nullptr || controller.host[0] == '\0')
             return false;
         size_t litLedCount = 0;
-        const std::string payload = buildWledStatePayload(
+        std::string payload = buildWledStatePayload(
             leds,
             ledCount,
             controller,
@@ -211,7 +211,7 @@ bool WledClient::render(
             litLedCount);
         if (payload.empty())
             return false;
-        frames.push_back({controller.host, payload});
+        frames.push_back({controller.host, std::move(payload)});
     }
     return enqueue(std::move(frames));
 }

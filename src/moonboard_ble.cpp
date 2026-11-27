@@ -1,9 +1,6 @@
 #include "moonboard_ble.h"
 
-#include <BLE2902.h>
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEUtils.h>
+#include <NimBLEDevice.h>
 #include <esp_mac.h>
 
 namespace
@@ -22,23 +19,24 @@ constexpr char TX_CHARACTERISTIC_UUID[] =
 constexpr uint16_t PREFERRED_MTU = 517;
 } // namespace
 
-class MoonboardBleServerCallbacks : public BLEServerCallbacks
+class MoonboardBleServerCallbacks : public NimBLEServerCallbacks
 {
 public:
-    void onConnect(BLEServer *server) override
+    void onConnect(NimBLEServer *server, NimBLEConnInfo &) override
     {
         // Keep advertising so a second MoonBoard client can connect too.
-        server->startAdvertising();
+        if (server->getConnectedCount() < CONFIG_BT_NIMBLE_MAX_CONNECTIONS)
+            server->startAdvertising();
     }
 
-    void onDisconnect(BLEServer *server) override
+    void onDisconnect(NimBLEServer *server, NimBLEConnInfo &, int) override
     {
         server->startAdvertising();
     }
 };
 
 class MoonboardBleCharacteristicCallbacks
-    : public BLECharacteristicCallbacks
+    : public NimBLECharacteristicCallbacks
 {
 public:
     explicit MoonboardBleCharacteristicCallbacks(MoonboardBleServer *owner)
@@ -46,9 +44,10 @@ public:
     {
     }
 
-    void onWrite(BLECharacteristic *characteristic) override
+    void onWrite(NimBLECharacteristic *characteristic, NimBLEConnInfo &) override
     {
-        owner_->appendReceived(characteristic->getValue());
+        const auto value = characteristic->getValue();
+        owner_->appendReceived(value.data(), value.size());
     }
 
 private:
@@ -91,50 +90,46 @@ bool MoonboardBleServer::begin(const char *localName)
     if (receiveMutex_ == nullptr)
         return false;
 
-    BLEDevice::init(identity_.name);
-    if (BLEDevice::setMTU(PREFERRED_MTU) != ESP_OK)
+    if (!NimBLEDevice::init(identity_.name) || !NimBLEDevice::setMTU(PREFERRED_MTU))
         return false;
-    server_ = BLEDevice::createServer();
+    server_ = NimBLEDevice::createServer();
     if (server_ == nullptr)
         return false;
     server_->setCallbacks(new MoonboardBleServerCallbacks());
 
-    BLEService *service = server_->createService(SERVICE_UUID);
+    NimBLEService *service = server_->createService(SERVICE_UUID);
     if (service == nullptr)
         return false;
 
     txCharacteristic_ = service->createCharacteristic(
         TX_CHARACTERISTIC_UUID,
-        BLECharacteristic::PROPERTY_NOTIFY);
+        NIMBLE_PROPERTY::NOTIFY);
     if (txCharacteristic_ == nullptr)
         return false;
-    txCharacteristic_->addDescriptor(new BLE2902());
+    // NimBLE automatically registers the 0x2902 CCCD for NOTIFY.
 
-    BLECharacteristic *rxCharacteristic = service->createCharacteristic(
+    NimBLECharacteristic *rxCharacteristic = service->createCharacteristic(
         RX_CHARACTERISTIC_UUID,
-        BLECharacteristic::PROPERTY_WRITE |
-            BLECharacteristic::PROPERTY_WRITE_NR);
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR, 512);
     if (rxCharacteristic == nullptr)
         return false;
     rxCharacteristic->setCallbacks(
         new MoonboardBleCharacteristicCallbacks(this));
 
-    service->start();
-    BLEAdvertising *advertising = server_->getAdvertising();
+    if (!server_->start()) return false;
+    NimBLEAdvertising *advertising = NimBLEDevice::getAdvertising();
     // The 128-bit service plus flags and the full 22-byte MoonBoard#serial
     // name do not fit in one legacy advertisement. Advertise the service in
     // the primary packet and the complete name in the active scan response.
-    BLEAdvertisementData advertisementData;
-    advertisementData.setFlags(
-        ESP_BLE_ADV_FLAG_GEN_DISC | ESP_BLE_ADV_FLAG_BREDR_NOT_SPT);
-    advertisementData.setCompleteServices(service->getUUID());
-    advertising->setAdvertisementData(advertisementData);
-    BLEAdvertisementData scanResponseData;
-    scanResponseData.setName(identity_.name);
-    advertising->setScanResponseData(scanResponseData);
-    advertising->setScanResponse(true);
-    advertising->start();
-    return true;
+    NimBLEAdvertisementData advertisementData;
+    if (!advertisementData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP) ||
+        !advertisementData.setCompleteServices(service->getUUID()) ||
+        !advertising->setAdvertisementData(advertisementData)) return false;
+    NimBLEAdvertisementData scanResponseData;
+    if (!scanResponseData.setName(identity_.name) ||
+        !advertising->setScanResponseData(scanResponseData)) return false;
+    advertising->enableScanResponse(true);
+    return advertising->start();
 }
 
 const BleDeviceIdentity &MoonboardBleServer::identity() const
@@ -208,20 +203,20 @@ bool MoonboardBleServer::takeReceiveStats(
     return true;
 }
 
-void MoonboardBleServer::appendReceived(const std::string &value)
+void MoonboardBleServer::appendReceived(const uint8_t *value, size_t length)
 {
-    if (value.empty() || receiveMutex_ == nullptr)
+    if (!value || !length || receiveMutex_ == nullptr)
         return;
     if (xSemaphoreTake(receiveMutex_, portMAX_DELAY) != pdTRUE)
         return;
 
     ++receiveStats_.writeCount;
-    receiveStats_.byteCount += static_cast<uint32_t>(value.size());
-    receiveStats_.lastWriteLength = value.size();
-    if (value.size() > receiveStats_.maximumWriteLength)
-        receiveStats_.maximumWriteLength = value.size();
+    receiveStats_.byteCount += static_cast<uint32_t>(length);
+    receiveStats_.lastWriteLength = length;
+    if (length > receiveStats_.maximumWriteLength)
+        receiveStats_.maximumWriteLength = length;
 
-    if (value.size() > RECEIVE_CAPACITY - receiveSize_)
+    if (length > RECEIVE_CAPACITY - receiveSize_)
     {
         // Discard an incomplete stream after overflow. A later `l` route
         // marker lets the protocol parser recover at the next app write.
@@ -231,10 +226,10 @@ void MoonboardBleServer::appendReceived(const std::string &value)
     }
 
     const size_t start =
-        value.size() > RECEIVE_CAPACITY
-            ? value.size() - RECEIVE_CAPACITY
+        length > RECEIVE_CAPACITY
+            ? length - RECEIVE_CAPACITY
             : 0;
-    for (size_t index = start; index < value.size(); ++index)
+    for (size_t index = start; index < length; ++index)
     {
         const size_t tail =
             (receiveHead_ + receiveSize_) % RECEIVE_CAPACITY;

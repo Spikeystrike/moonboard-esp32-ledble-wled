@@ -54,8 +54,22 @@ std::string buildWledStatePayload(
         ledCount - 1);
     const uint16_t localLedCount = static_cast<uint16_t>(
         lastLed - controller.firstGlobalLed + 1);
-    std::string pixels;
-    pixels.reserve((lastLed - controller.firstGlobalLed + 1) * 14);
+    // Count only the sparse, illuminated pixels. A long physical LED strip
+    // does not need a large JSON buffer when just a few holds are lit.
+    for (size_t globalLed = controller.firstGlobalLed; globalLed <= lastLed; ++globalLed)
+        if (!leds[globalLed].isBlack()) ++litLedCount;
+
+    char prefix[96];
+    std::snprintf(
+        prefix,
+        sizeof(prefix),
+        "{\"seg\":{\"id\":%u,\"start\":0,\"stop\":%u,"
+        "\"fx\":0,\"i\":[",
+        controller.segmentId,
+        localLedCount);
+    std::string payload;
+    payload.reserve(96 + litLedCount * 14);
+    payload = prefix;
 
     // Clear the complete local controller range first. Later entries in the
     // same WLED individual-pixel array overwrite only route and kicker LEDs.
@@ -65,7 +79,7 @@ std::string buildWledStatePayload(
         sizeof(clearRange),
         "0,%u,\"000000\"",
         localLedCount);
-    pixels = clearRange;
+    payload += clearRange;
 
     char item[32];
     for (
@@ -87,17 +101,9 @@ std::string buildWledStatePayload(
             scaleChannel(color.red, brightnessPercent),
             scaleChannel(color.green, brightnessPercent),
             scaleChannel(color.blue, brightnessPercent));
-        pixels += item;
-        ++litLedCount;
+        payload += item;
     }
 
-    char prefix[96];
-    std::snprintf(
-        prefix,
-        sizeof(prefix),
-        "{\"seg\":{\"id\":%u,\"start\":0,\"stop\":%u,"
-        "\"fx\":0,\"i\":[",
-        controller.segmentId,
-        localLedCount);
-    return std::string(prefix) + pixels + "]}}";
+    payload += "]}}";
+    return payload;
 }

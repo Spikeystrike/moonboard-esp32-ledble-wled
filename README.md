@@ -34,6 +34,9 @@ that every unrelated LED remains dark.
   route is displayed.
 - Optional BoardSesh network lighting using the official wall-device feed,
   including automatic kicker suppression for routes with restricted foot rules.
+- Optional hybrid mode with NimBLE Bluetooth discovery and control alongside
+  the BoardSesh network feed. Network-only mode remains available for maximum
+  TLS memory headroom.
 - An optional route timeout that switches route, above-hold, and kicker LEDs
   off together. A value of `0` keeps routes on indefinitely.
 - DHCP over the Olimex Ethernet port. If Ethernet is temporarily unavailable,
@@ -126,13 +129,19 @@ When network control is enabled:
   campus/footless routes suppress them; footless-with-kickboard routes allow
   them. A normal MoonBoard route without a rule token allows the kicker. If
   the rule lookup fails or the route is inaccessible, the kicker remains dark.
-- Beginning with 1.6.3, network mode releases the Bluetooth stack memory before
-  connecting, because the ESP32 cannot reliably allocate the TLS buffers with
-  Bluetooth active. Use **Switch to Bluetooth (restart)** on the BoardSesh
-  page to use the original MoonBoard app again. This retains the controller key,
-  selected board, and lighting settings. To return, use **Switch to BoardSesh
-  network mode (restart)**. BLE-only routes retain the kicker setting because
-  the legacy protocol does not provide the foot-rule metadata.
+- Firmware 1.7.0 replaces the original Bluedroid host with the lighter
+  [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) library and adds
+  **Hybrid (Bluetooth and BoardSesh)** to the BoardSesh page's operating mode
+  selector. This keeps Bluetooth discovery and the original MoonBoard BLE
+  service active while receiving the network feed. A connected BLE client has
+  priority; use BoardSesh's **Lit by a wall device** option for automatic foot
+  rules over the network. Existing 1.6.3 mode selections are retained after
+  updating; choose Hybrid and apply it to restart into the new mode. If the
+  device cannot establish TLS with Bluetooth active, choose **BoardSesh
+  network only** for maximum heap headroom. **Bluetooth only** remains available
+  for the original MoonBoard app. Switching modes retains the controller key,
+  selected board and lighting settings. BLE-only routes retain the kicker
+  setting because the legacy protocol does not provide foot-rule metadata.
 - Explicit clear events, the local off button, and the configured route timeout
   switch all LEDs off. Disconnecting a BoardSesh phone alone does not clear the
   last climb. After reconnecting, the bridge can recover recent selections made
@@ -185,7 +194,7 @@ automatic scrolling.
 
 All web pages use English by default. The flag button in the upper-right corner
 switches between English and German, and the choice is retained in the
-browser's local storage. The footer shows firmware version `1.6.3` and the
+browser's local storage. The footer shows firmware version `1.7.0` and the
 compile timestamp. The same information is available from `/api/config` and in
 the startup log, so the running version can be checked after an OTA restart.
 
@@ -201,7 +210,9 @@ settings unchanged. The OTA password and BoardSesh controller settings are
 deliberately excluded from backups.
 
 The firmware retains only the most recent 80 messages in a fixed-size RAM ring
-buffer. Logs are deliberately not written to flash and are lost when the
+buffer. The live-log endpoint fetches at most 12 entries per request, with no
+skipped entries; empty polls allocate only a small JSON response. Logs are
+deliberately not written to flash and are lost when the
 Olimex restarts. This avoids flash wear and prevents logging from consuming an
 unbounded amount of memory. Like the settings page, the log page has no login
 and is intended only for a trusted local network.
@@ -384,7 +395,9 @@ that file at `http://<olimex-ip>/ota`; do not upload a bootloader or partition
 file. Artifacts are retained for 30 days.
 
 The PlatformIO board ID is `esp32-poe-iso`, and the build is pinned to
-PlatformIO Espressif32 6.12.0. `min_spiffs.csv` supplies two application slots
+PlatformIO Espressif32 6.12.0 and NimBLE-Arduino 2.5.2 (exact Git commit). The
+BLE host is built for peripheral/advertising use, with up to two BLE connections.
+`min_spiffs.csv` supplies two application slots
 of about 1.9 MB each, which provide both enough room for BLE, Ethernet, HTTP,
 and OTA and an inactive target slot for safe updates. The built-in MoonBoard
 BLE server accepts both acknowledged writes and writes without response, as

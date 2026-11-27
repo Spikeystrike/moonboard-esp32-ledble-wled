@@ -28,7 +28,7 @@ public:
     void append(uint32_t timestampMs, const char *message);
     size_t size() const;
     uint32_t latestSequence() const;
-    std::string jsonSince(uint32_t afterSequence) const;
+    std::string jsonSince(uint32_t afterSequence, size_t maxEntries = LIVE_LOG_ENTRY_CAPACITY) const;
 
 private:
     void lock() const;

@@ -10,8 +10,8 @@
 
 #include "ble_identity.h"
 
-class BLECharacteristic;
-class BLEServer;
+class NimBLECharacteristic;
+class NimBLEServer;
 class MoonboardBleCharacteristicCallbacks;
 class MoonboardBleServerCallbacks;
 
@@ -40,10 +40,10 @@ public:
 private:
     static constexpr size_t RECEIVE_CAPACITY = 4096;
 
-    void appendReceived(const std::string &value);
+    void appendReceived(const uint8_t *value, size_t length);
 
-    BLEServer *server_;
-    BLECharacteristic *txCharacteristic_;
+    NimBLEServer *server_;
+    NimBLECharacteristic *txCharacteristic_;
     SemaphoreHandle_t receiveMutex_;
     char receiveBuffer_[RECEIVE_CAPACITY];
     size_t receiveHead_;

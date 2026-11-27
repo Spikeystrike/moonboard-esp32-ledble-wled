@@ -74,10 +74,14 @@ void test_ble_identity_changes_when_any_factory_mac_byte_changes()
 
 void test_boardsesh_boot_mode_migrates_key_and_respects_explicit_choice()
 {
-    TEST_ASSERT_FALSE(boardseshBootNetworkMode(false, false, false)); // fresh BLE installation
-    TEST_ASSERT_TRUE(boardseshBootNetworkMode(false, false, true)); // saved 1.6.2 key
-    TEST_ASSERT_FALSE(boardseshBootNetworkMode(true, false, true)); // switch to BLE, retain key
-    TEST_ASSERT_TRUE(boardseshBootNetworkMode(true, true, false)); // network mode awaiting key
+    using Mode = BoardSeshOperatingMode;
+    TEST_ASSERT_TRUE(boardseshBootMode(false, false, false, false) == Mode::Bluetooth);
+    TEST_ASSERT_TRUE(boardseshBootMode(false, false, false, true) == Mode::Network);
+    TEST_ASSERT_TRUE(boardseshBootMode(true, false, false, true) == Mode::Bluetooth);
+    TEST_ASSERT_TRUE(boardseshBootMode(true, true, false, false) == Mode::Network);
+    TEST_ASSERT_TRUE(boardseshBootMode(true, true, false, true) == Mode::Network); // Keep working 1.6.3 mode.
+    TEST_ASSERT_TRUE(boardseshBootMode(true, true, true, true) == Mode::Hybrid);
+    TEST_ASSERT_TRUE(boardseshBootMode(true, true, true, false) == Mode::Hybrid); // Hybrid awaiting a key.
 }
 
 void test_boardsesh_tls_defers_when_heap_is_fragmented_or_too_small()
@@ -441,6 +445,19 @@ void test_wled_payload_clears_complete_range_without_lit_pixels()
         payload.c_str());
 }
 
+void test_wled_sparse_route_does_not_reserve_for_the_entire_strip()
+{
+    std::vector<RgbColor> LEDs(2048);
+    LEDs[100] = RgbColor(255, 0, 0);
+    LEDs[2047] = RgbColor(0, 0, 255);
+    const WledControllerConfig controller = {"192.0.2.10", 0, 2047, 0};
+    size_t litLedCount = 0;
+    const std::string payload = buildWledStatePayload(LEDs.data(), LEDs.size(), controller, 100, litLedCount);
+    TEST_ASSERT_EQUAL_UINT32(2, litLedCount);
+    TEST_ASSERT_EQUAL_STRING("{\"seg\":{\"id\":0,\"start\":0,\"stop\":2048,\"fx\":0,\"i\":[0,2048,\"000000\",100,\"FF0000\",2047,\"0000FF\"]}}", payload.c_str());
+    TEST_ASSERT_TRUE(payload.capacity() < 512);
+}
+
 void test_wled_clear_payload_uses_local_range_and_segment()
 {
     const WledControllerConfig controller = {
@@ -602,6 +619,25 @@ void test_live_log_returns_only_new_entries_and_escapes_json()
     TEST_ASSERT_TRUE(newEntries.find("second message") != std::string::npos);
 }
 
+void test_live_log_paginates_without_skipping_entries_and_empty_poll_stays_small()
+{
+    LiveLogBuffer log;
+    for (size_t i = 1; i <= LIVE_LOG_ENTRY_CAPACITY; ++i)
+        log.append(i * 10, ("message-" + std::to_string(i)).c_str());
+    const std::string first = log.jsonSince(0, 12);
+    TEST_ASSERT_TRUE(first.find("\"next\":12,\"more\":true") != std::string::npos);
+    TEST_ASSERT_TRUE(first.find("\"seq\":12,") != std::string::npos);
+    TEST_ASSERT_TRUE(first.find("\"seq\":13,") == std::string::npos);
+    const std::string second = log.jsonSince(12, 12);
+    TEST_ASSERT_TRUE(second.find("\"next\":24,\"more\":true") != std::string::npos);
+    TEST_ASSERT_TRUE(second.find("\"seq\":13,") != std::string::npos);
+    const std::string last = log.jsonSince(72, 12);
+    TEST_ASSERT_TRUE(last.find("\"next\":80,\"more\":false") != std::string::npos);
+    const std::string idle = log.jsonSince(80, 12);
+    TEST_ASSERT_EQUAL_STRING("{\"next\":80,\"more\":false,\"entries\":[]}", idle.c_str());
+    TEST_ASSERT_TRUE(idle.capacity() < 256);
+}
+
 void test_live_log_is_bounded_and_recovers_after_device_restart()
 {
     LiveLogBuffer log;
@@ -644,6 +680,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_snake_coordinates_and_above_hold_mapping);
     RUN_TEST(test_wled_payload_uses_local_ids_and_scaled_hex_colors);
     RUN_TEST(test_wled_payload_clears_complete_range_without_lit_pixels);
+    RUN_TEST(test_wled_sparse_route_does_not_reserve_for_the_entire_strip);
     RUN_TEST(test_wled_clear_payload_uses_local_range_and_segment);
     RUN_TEST(test_explicit_led_mapping_supports_leading_leds_and_gaps);
     RUN_TEST(test_led_mapping_validation_rejects_duplicates_and_invalid_ids);
@@ -656,6 +693,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_runtime_settings_validation_rejects_invalid_led_assignments);
     RUN_TEST(test_led_id_list_parser_handles_csv_and_rejects_bad_input);
     RUN_TEST(test_live_log_returns_only_new_entries_and_escapes_json);
+    RUN_TEST(test_live_log_paginates_without_skipping_entries_and_empty_poll_stays_small);
     RUN_TEST(test_live_log_is_bounded_and_recovers_after_device_restart);
     return UNITY_END();
 }

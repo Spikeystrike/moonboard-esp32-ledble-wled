@@ -411,8 +411,8 @@ void maintainBoardSesh()
     if (!boardsesh.takeRoute(route) || !enabled || route.generation != generation || route.seq < networkSequence) return;
     const bool sameRoute = route.seq == networkSequence;
     networkSequence = route.seq;
-    // Keep the source-ownership guard even though the current hardware runs
-    // Bluetooth and network control in separate boot modes.
+    // In hybrid mode, a connected physical BLE client owns the lights.
+    // Consume network events so delayed rule replies cannot take over later.
     if (bleSerial.connected()) return;
     if (route.clear)
     {
@@ -447,7 +447,8 @@ void maintainBle()
         // Keep already-buffered bytes: the app may write the first route
         // immediately after connecting, before loop() observes the link.
         protocolParser.reset();
-        appLogLine("[BLE] MoonBoard app connected");
+        appLogPrintf("[BLE] MoonBoard app connected; heap %u bytes, largest block %u bytes\n",
+            static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
     }
     else if (
         bleConnectionStateInitialized &&
@@ -624,9 +625,10 @@ void setup()
 
     boardsesh.begin(BOARD_ROWS);
     const bool useNetwork = boardsesh.networkModeActive();
-    if (useNetwork)
+    const bool useBluetooth = boardsesh.bluetoothModeActive();
+    if (useNetwork) appLogEnableNetworkDiagnostics();
+    if (!useBluetooth)
     {
-        appLogEnableNetworkDiagnostics();
         // TLS needs more contiguous heap than remains with Bluedroid active.
         // Release BT memory before any Bluetooth initialization on this boot.
         const esp_err_t released = esp_bt_mem_release(ESP_BT_MODE_BTDM);
@@ -666,15 +668,18 @@ void setup()
             "or invalid WLED IDs");
     }
 
-    if (useNetwork)
+    if (!useBluetooth)
         appLogLine("[BLE] Disabled in BoardSesh network mode");
     else if (!bleSerial.begin(BLE_NAME))
         appLogLine("[BLE] Initialization failed");
     else
         appLogPrintf(
-            "[BLE] Nordic UART service as %s; device ID %s\n",
+            "[BLE] NimBLE Nordic UART service as %s; device ID %s\n",
             bleSerial.identity().name.c_str(),
             bleSerial.identity().serial.c_str());
+    appLogPrintf("[SETUP] Mode: %s; heap after BLE initialization %u bytes, largest %u bytes\n",
+        useNetwork ? (useBluetooth ? "Hybrid" : "Network") : "Bluetooth",
+        static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
 
     lastEthernetReady = initializeEthernet();
     settingsWebServer.begin(
@@ -704,7 +709,7 @@ void setup()
     checkWledAtBoot();
     clearLocalLeds();
     boardsesh.start();
-    appLogLine(useNetwork ? "[SETUP] Waiting for BoardSesh routes" : "[SETUP] Waiting for the MoonBoard app");
+    appLogLine(useNetwork ? (useBluetooth ? "[SETUP] Waiting for BLE and BoardSesh routes" : "[SETUP] Waiting for BoardSesh routes") : "[SETUP] Waiting for the MoonBoard app");
 }
 
 void loop()

@@ -5,6 +5,18 @@
 
 namespace
 {
+size_t escapedJsonLength(const char *value)
+{
+    size_t length = 0;
+    for (; *value; ++value)
+    {
+        const unsigned char c = static_cast<unsigned char>(*value);
+        if (c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') length += 2;
+        else length += c < 0x20 ? 6 : 1;
+    }
+    return length;
+}
+
 void appendJsonString(std::string &json, const char *value)
 {
     json += '"';
@@ -125,24 +137,38 @@ uint32_t LiveLogBuffer::latestSequenceUnlocked() const
     return entries_[index].sequence;
 }
 
-std::string LiveLogBuffer::jsonSince(uint32_t afterSequence) const
+std::string LiveLogBuffer::jsonSince(uint32_t afterSequence, size_t maxEntries) const
 {
     lock();
     const uint32_t latest = latestSequenceUnlocked();
     if (afterSequence > latest)
         afterSequence = 0;
 
+    // Determine the last entry in this page, without reserving for the
+    // entire ring when a poll has only one or zero new messages.
+    size_t count = 0, reserveBytes = 64;
+    uint32_t next = afterSequence;
+    for (size_t offset = 0; offset < entryCount_ && count < maxEntries; ++offset)
+    {
+        const LiveLogEntry &entry = entries_[(firstEntry_ + offset) % LIVE_LOG_ENTRY_CAPACITY];
+        if (entry.sequence <= afterSequence) continue;
+        ++count;
+        next = entry.sequence;
+        reserveBytes += 56 + escapedJsonLength(entry.message);
+    }
     std::string json;
-    json.reserve(48 + entryCount_ * (LIVE_LOG_MESSAGE_LENGTH + 40));
-    json = "{\"next\":" + std::to_string(latest) +
-        ",\"entries\":[";
+    json.reserve(reserveBytes);
+    json = "{\"next\":";
+    json += std::to_string(next);
+    json += next < latest ? ",\"more\":true,\"entries\":[" : ",\"more\":false,\"entries\":[";
     bool first = true;
-    for (size_t offset = 0; offset < entryCount_; ++offset)
+    for (size_t offset = 0; offset < entryCount_ && count > 0; ++offset)
     {
         const LiveLogEntry &entry = entries_[
             (firstEntry_ + offset) % LIVE_LOG_ENTRY_CAPACITY];
         if (entry.sequence <= afterSequence)
             continue;
+        --count;
 
         if (!first)
             json += ',';

@@ -9,9 +9,12 @@ uint8_t boardseshRowsForLayout(int layoutId)
     return 0;
 }
 
-bool boardseshBootNetworkMode(bool hasSavedMode, bool savedNetworkMode, bool keyValid)
+BoardSeshOperatingMode boardseshBootMode(bool hasSavedMode, bool savedNetworkMode,
+                                       bool savedHybridMode, bool keyValid)
 {
-    return hasSavedMode ? savedNetworkMode : keyValid;
+    if (!hasSavedMode) return keyValid ? BoardSeshOperatingMode::Network : BoardSeshOperatingMode::Bluetooth;
+    if (!savedNetworkMode) return BoardSeshOperatingMode::Bluetooth;
+    return savedHybridMode ? BoardSeshOperatingMode::Hybrid : BoardSeshOperatingMode::Network;
 }
 
 bool boardseshTlsMemoryReady(uint32_t freeHeap, uint32_t largestBlock)

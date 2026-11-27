@@ -149,15 +149,16 @@ bool BoardSeshClient::begin(uint8_t rows)
             config_.adjacent = cJSON_IsTrue(field(saved.get(), "adjacent"));
             // Existing installations with a saved key migrate to network mode.
             const cJSON *mode = field(saved.get(), "networkMode");
-            config_.networkMode = boardseshBootNetworkMode(cJSON_IsBool(mode), cJSON_IsTrue(mode), validKey(config_.key));
+            config_.mode = boardseshBootMode(cJSON_IsBool(mode), cJSON_IsTrue(mode),
+                cJSON_IsTrue(field(saved.get(), "hybridMode")), validKey(config_.key));
         }
         prefs.end();
     }
     if (!validKey(config_.key))
     {
-        const bool mode = config_.networkMode;
+        const auto mode = config_.mode;
         config_ = Config{};
-        config_.networkMode = mode;
+        config_.mode = mode;
     }
     if (config_.boardId <= 0 || config_.uuid.empty()) config_.enabled = false;
     mutex_ = xSemaphoreCreateMutex();
@@ -171,8 +172,8 @@ bool BoardSeshClient::begin(uint8_t rows)
         appLogLine("[BOARDSESH] Could not start network worker");
         return false;
     }
-    networkModeActive_ = config_.networkMode;
-    status_ = !networkModeActive_ ? "Bluetooth mode" : config_.key.empty() ? "No key configured" : "Connecting";
+    activeMode_ = config_.mode;
+    status_ = !networkModeActive() ? "Bluetooth mode" : config_.key.empty() ? "No key configured" : "Connecting";
     return true;
 }
 
@@ -180,7 +181,7 @@ bool BoardSeshClient::start()
 {
     if (!mutex_) return false;
     Lock lock(mutex_);
-    if (networkModeActive_ && config_.networkMode && !config_.key.empty() && !startWorkerLocked())
+    if (networkModeActive() && config_.mode != BoardSeshOperatingMode::Bluetooth && !config_.key.empty() && !startWorkerLocked())
     {
         status_ = "Could not start network worker";
         appLogLine("[BOARDSESH] Could not start network worker");
@@ -209,17 +210,18 @@ bool BoardSeshClient::save(bool enabled, bool adjacent, const std::string &newKe
         if (clearKey || newKey != candidate.key)
         {
             candidate = Config{};
-            candidate.networkMode = config_.networkMode;
+            candidate.mode = config_.mode;
         }
         if (!clearKey)
         {
             candidate.key = newKey;
-            candidate.networkMode = true;
+            if (candidate.mode == BoardSeshOperatingMode::Bluetooth)
+                candidate.mode = BoardSeshOperatingMode::Network;
         }
     }
     else
     {
-        if (!networkModeActive_ || !candidate.networkMode) { error = "Switch to BoardSesh network mode first"; return false; }
+        if (!networkModeActive() || candidate.mode == BoardSeshOperatingMode::Bluetooth) { error = "Switch to BoardSesh network or hybrid mode first"; return false; }
         candidate.adjacent = adjacent;
         candidate.enabled = enabled;
         if (boardId != candidate.boardId)
@@ -238,12 +240,12 @@ bool BoardSeshClient::save(bool enabled, bool adjacent, const std::string &newKe
     return storeConfigLocked(std::move(candidate), error);
 }
 
-bool BoardSeshClient::setNetworkMode(bool networkMode, std::string &error)
+bool BoardSeshClient::setOperatingMode(BoardSeshOperatingMode mode, std::string &error)
 {
     if (!mutex_) { error = "BoardSesh settings unavailable"; return false; }
     Lock lock(mutex_);
     Config candidate = config_;
-    candidate.networkMode = networkMode;
+    candidate.mode = mode;
     return storeConfigLocked(std::move(candidate), error);
 }
 
@@ -251,12 +253,12 @@ bool BoardSeshClient::restartRequired()
 {
     if (!mutex_) return false;
     Lock lock(mutex_);
-    return config_.networkMode != networkModeActive_;
+    return config_.mode != activeMode_;
 }
 
 bool BoardSeshClient::storeConfigLocked(Config candidate, std::string &error)
 {
-    if (networkModeActive_ && candidate.networkMode && !candidate.key.empty() && !startWorkerLocked())
+    if (networkModeActive() && candidate.mode == activeMode_ && !candidate.key.empty() && !startWorkerLocked())
     {
         error = "Could not start BoardSesh network worker";
         return false;
@@ -267,7 +269,9 @@ bool BoardSeshClient::storeConfigLocked(Config candidate, std::string &error)
     cJSON_AddNumberToObject(saved.get(), "boardId", candidate.boardId);
     cJSON_AddBoolToObject(saved.get(), "enabled", candidate.enabled);
     cJSON_AddBoolToObject(saved.get(), "adjacent", candidate.adjacent);
-    cJSON_AddBoolToObject(saved.get(), "networkMode", candidate.networkMode);
+    // Preserve compatibility with 1.6.3; older builds read hybrid as network only.
+    cJSON_AddBoolToObject(saved.get(), "networkMode", candidate.mode != BoardSeshOperatingMode::Bluetooth);
+    cJSON_AddBoolToObject(saved.get(), "hybridMode", candidate.mode == BoardSeshOperatingMode::Hybrid);
     const std::string json = stringify(saved.get());
     Preferences prefs;
     if (json.empty() || !prefs.begin("boardsesh", false)) { error = "Could not open BoardSesh settings"; return false; }
@@ -278,8 +282,8 @@ bool BoardSeshClient::storeConfigLocked(Config candidate, std::string &error)
     config_ = std::move(candidate);
     ++generation_;
     haveRoute_ = false;
-    status_ = config_.networkMode != networkModeActive_ ? "Restart required" :
-        !networkModeActive_ ? "Bluetooth mode" : config_.key.empty() ? "No key configured" : "Connecting";
+    status_ = config_.mode != activeMode_ ? "Restart required" :
+        !networkModeActive() ? "Bluetooth mode" : config_.key.empty() ? "No key configured" : "Connecting";
     error.clear();
     return true;
 }
@@ -290,7 +294,8 @@ std::string BoardSeshClient::statusJson()
     Lock lock(mutex_);
     Json result = object();
     cJSON_AddBoolToObject(result.get(), "enabled", config_.enabled);
-    cJSON_AddBoolToObject(result.get(), "networkMode", networkModeActive_);
+    cJSON_AddBoolToObject(result.get(), "networkMode", networkModeActive());
+    cJSON_AddNumberToObject(result.get(), "operatingMode", static_cast<int>(activeMode_));
     cJSON_AddBoolToObject(result.get(), "adjacent", config_.adjacent);
     cJSON_AddBoolToObject(result.get(), "keyConfigured", !config_.key.empty());
     cJSON_AddNumberToObject(result.get(), "boardId", config_.boardId);
@@ -311,7 +316,7 @@ bool BoardSeshClient::enabled(uint32_t &generation)
     if (!mutex_) { generation = 0; return false; }
     Lock lock(mutex_);
     generation = generation_;
-    return networkModeActive_ && config_.networkMode && config_.enabled;
+    return networkModeActive() && config_.mode == activeMode_ && config_.enabled;
 }
 
 bool BoardSeshClient::takeRoute(BoardSeshRoute &route)
@@ -327,7 +332,7 @@ bool BoardSeshClient::takeRoute(BoardSeshRoute &route)
 void BoardSeshClient::publishRoute(const BoardSeshRoute &route)
 {
     Lock lock(mutex_);
-    if (route.generation != generation_ || !config_.networkMode || !config_.enabled) return;
+    if (route.generation != generation_ || config_.mode != activeMode_ || !config_.enabled) return;
     route_ = route;
     haveRoute_ = true;
 }
@@ -409,7 +414,7 @@ void BoardSeshClient::task()
         uint32_t generation;
         {
             Lock lock(mutex_);
-            if (!config_.networkMode || config_.key.empty())
+            if (config_.mode != activeMode_ || config_.key.empty())
             {
                 workerTask_ = nullptr;
                 return;
@@ -574,7 +579,8 @@ bool BoardSeshClient::runConnection(const Config &config, uint32_t generation,
         queuedBytes_.fetch_sub(event->text.size());
         if (event->code == WEBSOCKET_EVENT_CONNECTED)
         {
-            appLogLine("[BOARDSESH] TLS and WebSocket connected; authenticating");
+            appLogPrintf("[BOARDSESH] TLS and WebSocket connected; heap %u bytes, largest block %u bytes\n",
+                static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
             failure = "WebSocket disconnected before authentication";
             Json init = object();
             cJSON_AddStringToObject(init.get(), "type", "connection_init");

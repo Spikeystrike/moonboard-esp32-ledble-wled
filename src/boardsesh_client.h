@@ -10,6 +10,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <esp_event.h>
+#include "boardsesh_protocol.h"
 
 struct BoardSeshBoard
 {
@@ -30,8 +31,9 @@ class BoardSeshClient
 public:
     bool begin(uint8_t rows);
     bool start();
-    bool networkModeActive() const { return networkModeActive_; }
-    bool setNetworkMode(bool networkMode, std::string &error);
+    bool networkModeActive() const { return activeMode_ != BoardSeshOperatingMode::Bluetooth; }
+    bool bluetoothModeActive() const { return activeMode_ != BoardSeshOperatingMode::Network; }
+    bool setOperatingMode(BoardSeshOperatingMode mode, std::string &error);
     bool restartRequired();
     bool save(bool enabled, bool adjacent, const std::string &newKey,
               bool clearKey, int boardId, std::string &error);
@@ -43,7 +45,7 @@ private:
     struct Config
     {
         bool enabled = false, adjacent = false;
-        bool networkMode = false;
+        BoardSeshOperatingMode mode = BoardSeshOperatingMode::Bluetooth;
         std::string key, uuid;
         int boardId = 0;
     };
@@ -63,7 +65,7 @@ private:
     QueueHandle_t events_ = nullptr;
     TaskHandle_t workerTask_ = nullptr;
     Config config_;
-    bool networkModeActive_ = false;
+    BoardSeshOperatingMode activeMode_ = BoardSeshOperatingMode::Bluetooth;
     uint32_t generation_ = 1;
     uint8_t rows_ = 0;
     std::vector<BoardSeshBoard> boards_;
