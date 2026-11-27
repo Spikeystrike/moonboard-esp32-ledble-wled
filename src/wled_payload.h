@@ -6,13 +6,14 @@
 #include <string>
 
 #include "bridge_types.h"
+#include "sparse_led_buffer.h"
 
 std::string buildWledClearPayload(
     const WledControllerConfig &controller);
 
 std::string buildWledStatePayload(
-    const RgbColor *leds,
-    size_t ledCount,
+    SparseLedView leds,
+    size_t physicalLedCount,
     const WledControllerConfig &controller,
     uint8_t brightnessPercent,
     size_t &litLedCount);

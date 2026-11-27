@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "bridge_types.h"
+#include "sparse_led_buffer.h"
 
 class WledClient
 {
@@ -26,8 +27,8 @@ public:
     bool validateConfiguration() const;
     bool reset();
     bool render(
-        const RgbColor *leds,
-        size_t ledCount,
+        SparseLedView leds,
+        size_t physicalLedCount,
         uint8_t brightnessPercent);
 
 private:

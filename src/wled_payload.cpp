@@ -33,31 +33,32 @@ std::string buildWledClearPayload(
 }
 
 std::string buildWledStatePayload(
-    const RgbColor *leds,
-    size_t ledCount,
+    SparseLedView leds,
+    size_t physicalLedCount,
     const WledControllerConfig &controller,
     uint8_t brightnessPercent,
     size_t &litLedCount)
 {
     litLedCount = 0;
     if (
-        leds == nullptr ||
-        ledCount == 0 ||
+        (leds.count && (!leds.ids || !leds.colors)) ||
+        physicalLedCount == 0 ||
         controller.lastGlobalLed < controller.firstGlobalLed ||
-        controller.firstGlobalLed >= ledCount)
+        controller.firstGlobalLed >= physicalLedCount)
     {
         return std::string();
     }
 
     const size_t lastLed = std::min<size_t>(
         controller.lastGlobalLed,
-        ledCount - 1);
+        physicalLedCount - 1);
     const uint16_t localLedCount = static_cast<uint16_t>(
         lastLed - controller.firstGlobalLed + 1);
     // Count only the sparse, illuminated pixels. A long physical LED strip
     // does not need a large JSON buffer when just a few holds are lit.
-    for (size_t globalLed = controller.firstGlobalLed; globalLed <= lastLed; ++globalLed)
-        if (!leds[globalLed].isBlack()) ++litLedCount;
+    for (size_t i = 0; i < leds.count; ++i)
+        if (leds.ids[i] >= controller.firstGlobalLed && leds.ids[i] <= lastLed && !leds.colors[i].isBlack())
+            ++litLedCount;
 
     char prefix[96];
     std::snprintf(
@@ -82,13 +83,11 @@ std::string buildWledStatePayload(
     payload += clearRange;
 
     char item[32];
-    for (
-        size_t globalLed = controller.firstGlobalLed;
-        globalLed <= lastLed;
-        ++globalLed)
+    for (size_t i = 0; i < leds.count; ++i)
     {
-        const RgbColor &color = leds[globalLed];
-        if (color.isBlack())
+        const uint16_t globalLed = leds.ids[i];
+        const RgbColor &color = leds.colors[i];
+        if (globalLed < controller.firstGlobalLed || globalLed > lastLed || color.isBlack())
             continue;
 
         const uint16_t localLed = static_cast<uint16_t>(

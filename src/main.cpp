@@ -19,6 +19,7 @@
 #include "runtime_settings.h"
 #include "settings_store.h"
 #include "settings_web.h"
+#include "sparse_led_buffer.h"
 #include "wled_client.h"
 
 MoonboardBleServer bleSerial;
@@ -40,7 +41,9 @@ SettingsStore settingsStore;
 SettingsWebServer settingsWebServer;
 BoardSeshClient boardsesh;
 
-RgbColor leds[MAX_PHYSICAL_LED_COUNT];
+// Foot-role and above-hold LEDs use the same board positions. Extra physical
+// LEDs (e.g. kicker/foot lights) have a separate list of up to 64 entries.
+SparseLedBuffer<LOGICAL_LED_COUNT + MAX_KICKER_LED_COUNT> leds;
 bool ledAboveHoldEnabled = false;
 bool lastEthernetReady = false;
 bool routeAlwaysOnLedConfigurationValid = false;
@@ -63,7 +66,7 @@ bool ethernetReady()
 
 void clearLocalLeds()
 {
-    std::fill(leds, leds + MAX_PHYSICAL_LED_COUNT, RgbColor());
+    leds.clear();
 }
 
 void loadFirmwareDefaults()
@@ -152,8 +155,7 @@ bool setLogicalLed(uint16_t logicalPosition, const RgbColor &color)
             physicalPosition))
         return false;
 
-    leds[physicalPosition] = color;
-    return true;
+    return leds.set(physicalPosition, color);
 }
 
 bool logicalLedIsBlack(uint16_t logicalPosition)
@@ -165,7 +167,7 @@ bool logicalLedIsBlack(uint16_t logicalPosition)
                runtimeSettings.logicalMappingCount,
                runtimeSettings.physicalLedCount,
                physicalPosition) ||
-           leds[physicalPosition].isBlack();
+           leds.isBlack(physicalPosition);
 }
 
 void applyRouteAlwaysOnLeds()
@@ -179,8 +181,8 @@ void applyRouteAlwaysOnLeds()
 
     for (size_t index = 0; index < runtimeSettings.kickerLedCount; ++index)
     {
-        leds[runtimeSettings.kickerLedIds[index]] =
-            runtimeSettings.kickerLedColor;
+        if (!leds.set(runtimeSettings.kickerLedIds[index], runtimeSettings.kickerLedColor))
+            appLogLine("[WLED] LED buffer capacity exceeded");
     }
 }
 
@@ -269,9 +271,13 @@ bool showCalibrationLed(uint16_t physicalLed, std::string &error)
     routeActive = false;
     networkRouteActive = false;
     clearLocalLeds();
-    leds[physicalLed] = COLOR_WHITE;
+    if (!leds.set(physicalLed, COLOR_WHITE))
+    {
+        error = "LED buffer capacity exceeded";
+        return false;
+    }
     if (!wledClient.render(
-            leds,
+            leds.view(),
             runtimeSettings.physicalLedCount,
             CALIBRATION_BRIGHTNESS_PERCENT))
     {
@@ -338,7 +344,11 @@ void processProblem(const std::string &message, bool additionalLight,
             continue;
         }
 
-        setLogicalLed(hold.position, colorForHold(hold.type));
+        if (!setLogicalLed(hold.position, colorForHold(hold.type)))
+        {
+            appLogLine("[WLED] Could not map hold to LED buffer");
+            continue;
+        }
         validHolds.push_back(hold);
         if (!coordinates.empty())
             coordinates += ' ';
@@ -382,7 +392,7 @@ void processProblem(const std::string &message, bool additionalLight,
     if (ethernetReady())
     {
         if (!wledClient.render(
-                leds,
+                leds.view(),
                 runtimeSettings.physicalLedCount,
                 runtimeSettings.boulderBrightnessPercent))
         {
@@ -426,10 +436,10 @@ void maintainBoardSesh()
         if (!networkRouteActive || !routeActive || !route.rulesKnown || displayedNetworkSequence != route.seq) return;
         for (size_t i = 0; i < runtimeSettings.kickerLedCount; ++i)
             if (runtimeSettings.kickerLedIds[i] < runtimeSettings.physicalLedCount && routeAlwaysOnLedConfigurationValid)
-                leds[runtimeSettings.kickerLedIds[i]] = RgbColor();
+                leds.set(runtimeSettings.kickerLedIds[i], RgbColor());
         if (route.allowKicker) applyRouteAlwaysOnLeds();
         if (ethernetReady())
-            wledClient.render(leds, runtimeSettings.physicalLedCount, runtimeSettings.boulderBrightnessPercent);
+            wledClient.render(leds.view(), runtimeSettings.physicalLedCount, runtimeSettings.boulderBrightnessPercent);
         return;
     }
     processProblem(route.problem, route.adjacent, route.rulesKnown && route.allowKicker, true);
@@ -544,7 +554,7 @@ void checkWledAtBoot()
         for (uint16_t position = 0; position < LOGICAL_LED_COUNT; ++position)
             setLogicalLed(position, color);
         if (!wledClient.render(
-                leds,
+                leds.view(),
                 runtimeSettings.physicalLedCount,
                 runtimeSettings.boulderBrightnessPercent))
         {
@@ -573,7 +583,7 @@ void maintainEthernet()
             "[OTA] Open http://%s/ota for firmware updates\n",
             ETH.localIP().toString().c_str());
         if (!wledClient.render(
-                leds,
+                leds.view(),
                 runtimeSettings.physicalLedCount,
                 calibrationLedActive
                     ? CALIBRATION_BRIGHTNESS_PERCENT

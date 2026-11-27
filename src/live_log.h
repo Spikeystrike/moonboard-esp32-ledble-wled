@@ -10,7 +10,7 @@
 
 #include <string>
 
-constexpr size_t LIVE_LOG_ENTRY_CAPACITY = 80;
+constexpr size_t LIVE_LOG_ENTRY_CAPACITY = 50;
 constexpr size_t LIVE_LOG_MESSAGE_LENGTH = 192;
 
 struct LiveLogEntry

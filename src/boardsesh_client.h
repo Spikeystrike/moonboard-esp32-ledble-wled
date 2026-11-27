@@ -45,6 +45,7 @@ private:
     struct Config
     {
         bool enabled = false, adjacent = false;
+        // Fresh installations always start in Bluetooth-only mode.
         BoardSeshOperatingMode mode = BoardSeshOperatingMode::Bluetooth;
         std::string key, uuid;
         int boardId = 0;

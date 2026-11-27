@@ -188,8 +188,8 @@ bool WledClient::reset()
 }
 
 bool WledClient::render(
-    const RgbColor *leds,
-    size_t ledCount,
+    SparseLedView leds,
+    size_t physicalLedCount,
     uint8_t brightnessPercent)
 {
     if (controllers_ == nullptr || controllerCount_ == 0)
@@ -205,7 +205,7 @@ bool WledClient::render(
         size_t litLedCount = 0;
         std::string payload = buildWledStatePayload(
             leds,
-            ledCount,
+            physicalLedCount,
             controller,
             brightnessPercent,
             litLedCount);

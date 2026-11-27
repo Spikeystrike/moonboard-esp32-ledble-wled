@@ -12,6 +12,7 @@
 #include "moonboard_protocol.h"
 #include "route_timeout.h"
 #include "runtime_settings.h"
+#include "sparse_led_buffer.h"
 #include "web_session.h"
 #include "wled_payload.h"
 
@@ -453,9 +454,10 @@ void test_snake_coordinates_and_above_hold_mapping()
 
 void test_wled_payload_uses_local_ids_and_scaled_hex_colors()
 {
-    RgbColor leds[103];
-    leds[100] = RgbColor(255, 0, 0);
-    leds[102] = RgbColor(0, 0, 255);
+    SparseLedBuffer<3> leds;
+    TEST_ASSERT_TRUE(leds.set(102, RgbColor(0, 0, 255)));
+    TEST_ASSERT_TRUE(leds.set(100, RgbColor(255, 0, 0)));
+    TEST_ASSERT_TRUE(leds.set(99, RgbColor(255, 255, 255))); // Outside controller range.
     const WledControllerConfig controller = {
         "192.0.2.10",
         100,
@@ -465,7 +467,7 @@ void test_wled_payload_uses_local_ids_and_scaled_hex_colors()
     size_t litLedCount = 0;
 
     const std::string payload = buildWledStatePayload(
-        leds,
+        leds.view(),
         103,
         controller,
         50,
@@ -480,7 +482,7 @@ void test_wled_payload_uses_local_ids_and_scaled_hex_colors()
 
 void test_wled_payload_clears_complete_range_without_lit_pixels()
 {
-    RgbColor leds[3];
+    SparseLedBuffer<3> leds;
     const WledControllerConfig controller = {
         "192.0.2.10",
         0,
@@ -490,7 +492,7 @@ void test_wled_payload_clears_complete_range_without_lit_pixels()
     size_t litLedCount = 99;
 
     const std::string payload = buildWledStatePayload(
-        leds,
+        leds.view(),
         3,
         controller,
         100,
@@ -505,15 +507,51 @@ void test_wled_payload_clears_complete_range_without_lit_pixels()
 
 void test_wled_sparse_route_does_not_reserve_for_the_entire_strip()
 {
-    std::vector<RgbColor> LEDs(2048);
-    LEDs[100] = RgbColor(255, 0, 0);
-    LEDs[2047] = RgbColor(0, 0, 255);
+    SparseLedBuffer<2> leds;
+    TEST_ASSERT_TRUE(leds.set(100, RgbColor(255, 0, 0)));
+    TEST_ASSERT_TRUE(leds.set(2047, RgbColor(0, 0, 255)));
     const WledControllerConfig controller = {"192.0.2.10", 0, 2047, 0};
     size_t litLedCount = 0;
-    const std::string payload = buildWledStatePayload(LEDs.data(), LEDs.size(), controller, 100, litLedCount);
+    const std::string payload = buildWledStatePayload(leds.view(), 2048, controller, 100, litLedCount);
     TEST_ASSERT_EQUAL_UINT32(2, litLedCount);
     TEST_ASSERT_EQUAL_STRING("{\"seg\":{\"id\":0,\"start\":0,\"stop\":2048,\"fx\":0,\"i\":[0,2048,\"000000\",100,\"FF0000\",2047,\"0000FF\"]}}", payload.c_str());
     TEST_ASSERT_TRUE(payload.capacity() < 512);
+}
+
+void test_sparse_led_buffer_supports_all_standard_holds_and_extra_foot_lights()
+{
+    SparseLedBuffer<MAX_LOGICAL_LED_COUNT + MAX_KICKER_LED_COUNT> leds;
+    // 198 MoonBoard positions at sparse high physical IDs (including foot
+    // roles and above-hold positions) plus 64 distinct extra foot/kicker IDs.
+    for (uint16_t i = 0; i < MAX_LOGICAL_LED_COUNT; ++i)
+        TEST_ASSERT_TRUE(leds.set(2047 - i * 2, RgbColor(0, 128, 128)));
+    for (uint16_t i = 0; i < MAX_KICKER_LED_COUNT; ++i)
+        TEST_ASSERT_TRUE(leds.set(i, RgbColor(255, 255, 255)));
+    TEST_ASSERT_EQUAL_UINT32(262, leds.size());
+    TEST_ASSERT_TRUE(leds.isBlack(1024));
+    TEST_ASSERT_FALSE(leds.isBlack(2047));
+    // Overwriting a hold at capacity must never add a duplicate.
+    TEST_ASSERT_TRUE(leds.set(2047, RgbColor(255, 0, 0)));
+    TEST_ASSERT_FALSE(leds.set(1024, RgbColor(1, 1, 1)));
+    TEST_ASSERT_EQUAL_UINT32(262, leds.size());
+    const WledControllerConfig controller = {"192.0.2.10", 0, 2047, 0};
+    size_t litLedCount = 0;
+    const auto payload = buildWledStatePayload(leds.view(), 2048, controller, 100, litLedCount);
+    TEST_ASSERT_EQUAL_UINT32(262, litLedCount);
+    TEST_ASSERT_TRUE(payload.find("0,2048,\"000000\"") != std::string::npos);
+    TEST_ASSERT_TRUE(payload.find(",0,\"FFFFFF\"") != std::string::npos);
+    TEST_ASSERT_TRUE(payload.find(",2047,\"FF0000\"") != std::string::npos);
+    for (uint16_t i = 0; i < MAX_KICKER_LED_COUNT; ++i)
+        TEST_ASSERT_TRUE(leds.set(i, RgbColor()));
+    TEST_ASSERT_EQUAL_UINT32(198, leds.size());
+    TEST_ASSERT_TRUE(leds.isBlack(0));
+    TEST_ASSERT_FALSE(leds.isBlack(2047));
+    leds.clear();
+    TEST_ASSERT_EQUAL_UINT32(0, leds.size());
+    // Calibration can light any physical ID, even outside the mapping.
+    TEST_ASSERT_TRUE(leds.set(1024, RgbColor(255, 255, 255)));
+    TEST_ASSERT_EQUAL_UINT32(1, leds.size());
+    TEST_ASSERT_EQUAL_UINT16(1024, leds.view().ids[0]);
 }
 
 void test_wled_clear_payload_uses_local_range_and_segment()
@@ -689,15 +727,17 @@ void test_live_log_paginates_without_skipping_entries_and_empty_poll_stays_small
     const std::string second = log.jsonSince(12, 12);
     TEST_ASSERT_TRUE(second.find("\"next\":24,\"more\":true") != std::string::npos);
     TEST_ASSERT_TRUE(second.find("\"seq\":13,") != std::string::npos);
-    const std::string last = log.jsonSince(72, 12);
-    TEST_ASSERT_TRUE(last.find("\"next\":80,\"more\":false") != std::string::npos);
-    const std::string idle = log.jsonSince(80, 12);
-    TEST_ASSERT_EQUAL_STRING("{\"next\":80,\"more\":false,\"entries\":[]}", idle.c_str());
+    const std::string last = log.jsonSince(48, 12);
+    const std::string endSequence = std::to_string(LIVE_LOG_ENTRY_CAPACITY);
+    TEST_ASSERT_TRUE(last.find("\"next\":" + endSequence + ",\"more\":false") != std::string::npos);
+    const std::string idle = log.jsonSince(LIVE_LOG_ENTRY_CAPACITY, 12);
+    TEST_ASSERT_EQUAL_STRING(("{\"next\":" + endSequence + ",\"more\":false,\"entries\":[]}").c_str(), idle.c_str());
     TEST_ASSERT_TRUE(idle.capacity() < 256);
 }
 
 void test_live_log_is_bounded_and_recovers_after_device_restart()
 {
+    TEST_ASSERT_EQUAL_UINT32(50, LIVE_LOG_ENTRY_CAPACITY);
     LiveLogBuffer log;
     log.append(1, "discard-me");
     for (size_t index = 0; index < LIVE_LOG_ENTRY_CAPACITY; ++index)
@@ -710,7 +750,7 @@ void test_live_log_is_bounded_and_recovers_after_device_restart()
     const std::string entries = log.jsonSince(9999);
     TEST_ASSERT_TRUE(entries.find("discard-me") == std::string::npos);
     TEST_ASSERT_TRUE(entries.find("retained-0") != std::string::npos);
-    TEST_ASSERT_TRUE(entries.find("retained-79") != std::string::npos);
+    TEST_ASSERT_TRUE(entries.find("retained-" + std::to_string(LIVE_LOG_ENTRY_CAPACITY - 1)) != std::string::npos);
 }
 
 int main(int argc, char **argv)
@@ -742,6 +782,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_wled_payload_uses_local_ids_and_scaled_hex_colors);
     RUN_TEST(test_wled_payload_clears_complete_range_without_lit_pixels);
     RUN_TEST(test_wled_sparse_route_does_not_reserve_for_the_entire_strip);
+    RUN_TEST(test_sparse_led_buffer_supports_all_standard_holds_and_extra_foot_lights);
     RUN_TEST(test_wled_clear_payload_uses_local_range_and_segment);
     RUN_TEST(test_explicit_led_mapping_supports_leading_leds_and_gaps);
     RUN_TEST(test_led_mapping_validation_rejects_duplicates_and_invalid_ids);

@@ -18,6 +18,13 @@ only route and optional kicker pixels as local LED IDs and hexadecimal colors.
 This avoids switching an active controller off between routes while ensuring
 that every unrelated LED remains dark.
 
+Internally the bridge stores only the lit physical LED IDs and their RGB
+colors. The fixed buffer accommodates all 132 Mini or 198 Standard board
+positions, including foot holds and optional above-hold lights on those
+positions, plus up to 64 separately mapped kicker/foot LEDs. The configured
+physical LED count still defines the full range that WLED clears (up to 2,048
+LEDs), but it no longer determines the size of the local color buffer.
+
 ## Supported behavior
 
 - MoonBoard Mini and MoonBoard Standard layouts.
@@ -100,6 +107,10 @@ BoardSesh can also light the board without a Bluetooth connection to the Olimex.
 The bridge uses the documented [wall-device API](https://github.com/boardsesh/boardsesh/blob/main/docs/boards/wall-devices.md)
 over a TLS-verified WebSocket. It receives the route directly from BoardSesh and
 uses the same WLED mapping and colors as the Bluetooth mode.
+
+**Bluetooth only** is the factory default. On a first installation with fresh
+NVS, the ordinary MoonBoard BLE service starts without any BoardSesh account or
+key. Network and hybrid modes are opt-in; saved mode settings survive updates.
 
 1. Sign into [BoardSesh](https://www.boardsesh.com) as the board owner. Under
    **Settings → ESP32 Controllers → Add Controller**, register a controller of
@@ -196,7 +207,7 @@ automatic scrolling.
 
 All web pages use English by default. The flag button in the upper-right corner
 switches between English and German, and the choice is retained in the
-browser's local storage. The footer shows firmware version `1.7.1` and the
+browser's local storage. The footer shows firmware version `1.7.2` and the
 compile timestamp. The same information is available from `/api/config` and in
 the startup log, so the running version can be checked after an OTA restart.
 
@@ -211,7 +222,7 @@ current configuration. A malformed or incompatible backup leaves the active
 settings unchanged. The OTA password and BoardSesh controller settings are
 deliberately excluded from backups.
 
-The firmware retains only the most recent 80 messages in a fixed-size RAM ring
+The firmware retains only the most recent 50 messages in a fixed-size RAM ring
 buffer. The live-log endpoint fetches at most 12 entries per request, with no
 skipped entries; empty polls allocate only a small JSON response. Logs are
 deliberately not written to flash and are lost when the
